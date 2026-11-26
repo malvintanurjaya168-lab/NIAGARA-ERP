@@ -1,6 +1,6 @@
 # TODO — NIAGARA ERP Phase 1
 
-Last updated: 24 November 2026
+Last updated: 26 November 2026
 
 ## Completed
 
@@ -82,8 +82,20 @@ Last updated: 24 November 2026
 - [x] POS warehouse selection: selector UI, `?gudang=` param, cart-clear
   confirmation, warehouse-scoped catalog stock, `checkoutAction`
   `warehouseId` validation, warehouse shown on sale detail/list.
+- [x] Stock-transfer module: `transfers.view`/`transfers.manage` RBAC,
+  `src/lib/queries/transfers.ts` + `src/lib/actions/transfers.ts`
+  (draft create, atomic complete, draft-only cancel), `TRF-YYYYMMDD-NNNN`
+  numbering, `/inventory/transfers` list + detail UI, multi-row form
+  dialog, TRANSFER_OUT/TRANSFER_IN movements; `product.stockQuantity`
+  untouched so the stock invariant holds. 114 Vitest, tsc, lint, build
+  pass; live queries verified.
+- [x] One-time data repair for sale `TRX-20261126-0001` (null
+  `warehouse_id`, 4 `product_stocks` mismatches from an unattributed
+  checkout — root cause unconfirmed, stale app instance is a hypothesis
+  only): Serializable transaction with row locks, guarded updates
+  (4/1/4 rows), post-checks passed; invariant restored to 0 mismatches,
+  global counts unchanged (219 sales, 610 movements, 47 stocks).
 - [ ] Warehouse-scoped stock views/reports.
-- [ ] Stock-transfer module: transfer queries/actions and UI.
 
 ## Explicitly out of scope
 

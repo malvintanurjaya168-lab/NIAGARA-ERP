@@ -421,6 +421,78 @@ lain tidak disentuh.
 - Belum dikerjakan (sesuai scope): modul transfer stok, tampilan/laporan
   per gudang, costing FIFO/rata-rata.
 
+## 9.8 Multi-warehouse: modul transfer stok (Phase 3, langkah 3C)
+
+- Izin baru `transfers.view` / `transfers.manage` di `src/lib/roles.ts`:
+  OWNER, MANAGER, dan INVENTORY_STAFF penuh; FINANCE hanya lihat; CASHIER
+  tanpa akses.
+- `src/lib/queries/transfers.ts`: daftar transfer dengan filter status,
+  tanggal, dan pencarian; statistik (total/draft/selesai/batal); detail
+  transfer; opsi produk beserta stok sumber per gudang — semuanya
+  ter-scope `companyId` sesi.
+- `src/lib/actions/transfers.ts`:
+  - `createTransferAction` — membuat transfer DRAFT dengan nomor
+    `TRF-YYYYMMDD-NNNN` per perusahaan (dibuat di dalam transaksi, retry
+    P2002), penggabungan baris produk duplikat, validasi gudang asal ≠
+    tujuan, same-company, dan aktif.
+  - `completeTransferAction` — atomik dalam satu `prisma.$transaction`:
+    klaim kondisional DRAFT→COMPLETED (mencegah penyelesaian ganda dan
+    konkuren), pengurangan stok sumber kondisional (`quantity >= qty`,
+    mustahil negatif), penambahan stok tujuan (buat baris bila belum
+    ada), mutasi `TRANSFER_OUT` (delta negatif) dan `TRANSFER_IN` (delta
+    positif) dengan `warehouseId` + `transferId` dan saldo
+    previous/new per gudang, serta timestamp penyelesaian.
+    `products.stock_quantity` **tidak diubah**, sehingga invarian
+    `SUM(product_stocks) = stock_quantity` terjaga.
+  - `cancelTransferAction` — hanya DRAFT yang dapat dibatalkan;
+    COMPLETED tidak dapat diubah/dihapus/ditarik (koreksi lewat transfer
+    balik terpisah agar jejak audit utuh).
+- UI: `/inventory/transfers` (kartu metrik, pencarian, filter status,
+  tabel riwayat) dan `/inventory/transfers/[id]` (detail + aksi);
+  `transfer-explorer.tsx`, `transfer-form-dialog.tsx` (multi-baris
+  produk dengan pencarian, stok sumber, dan ringkasan tinjauan sebelum
+  kirim); entri nav "Transfer Stok".
+- Peran `FakeInventoryClient` diperluas dengan delegate transfer dan
+  semantik rollback `$transaction` (snapshot/restore) sehingga uji
+  rollback benar-benar terverifikasi.
+- Tes: 114 Vitest lulus (13 baru: draft, multi-item, baris duplikat,
+  kuantitas invalid, gudang sama/lintas perusahaan/nonaktif, stok tidak
+  cukup, balance sumber/tujuan, agregat tidak berubah, mutasi transfer,
+  cegah penyelesaian ganda + konkuren, pembatalan, rollback, RBAC dan
+  isolasi tenant); `tsc --noEmit`, `lint`, dan `npm run build` hijau.
+- Verifikasi live Supabase: query daftar/statistik/detail transfer
+  mengembalikan hasil kosong yang valid; invarian stok 0 mismatch.
+
+### Insiden data dan perbaikan satu kali (26 November 2026)
+
+- Selama verifikasi ditemukan penjualan `TRX-20261126-0001` (4 item:
+  AM-1500×5, CB-65×1, BK-KLP×1, DK-SAPI×1) dengan `warehouse_id = NULL`
+  pada sale dan keempat mutasi `SALE`-nya; hanya
+  `products.stock_quantity` yang berkurang sehingga 4 `product_stocks`
+  mismatch. Akar masalah **belum terkonfirmasi** — kemungkinan instance
+  aplikasi lama (pra-Step 3A) masih berjalan adalah *hipotesis*, bukan
+  fakta terbukti; verifikasi terpisah diperlukan sebelum transaksi POS
+  berikutnya.
+- Perbaikan dieksekusi atas persetujuan eksplisit dalam satu transaksi
+  Prisma ber-isolasi Serializable dengan `SELECT … FOR UPDATE` pada baris
+  sale, gudang, 4 produk, 4 `product_stocks`, dan 4 mutasi; seluruh
+  pra-kondisi P1–P5 divalidasi ulang di bawah lock (unik sale, gudang
+  default aktif satu perusahaan, SKU/kuantitas, relasi numerik
+  prev/delta/new per produk).
+- Tiga update dengan assertion jumlah baris: `product_stocks` −4 guard
+  `quantity >= qty`, `sales.warehouse_id` 1 baris, `stock_movements.
+  warehouse_id` 4 baris — semua pas. Pascache di dalam transaksi:
+  invarian 0 mismatch, 0 stok negatif, atribusi benar, jumlah global
+  tidak berubah (219 sales, 610 mutasi, 47 `product_stocks`).
+- Yang tidak diubah: `products.stock_quantity`, kuantitas item sale,
+  `quantityDelta`/`previousQuantity`/`newQuantity` mutasi, dan seluruh
+  record lain.
+- Verifikasi pasca-perbaikan (read-only): invarian 0 mismatch, 0
+  `product_stocks` negatif, saldo gudang = total perusahaan untuk keempat
+  produk (61/2/49/15).
+- Catatan jumlah produk: 47 total = 46 aktif + 1 nonaktif; katalog POS
+  memang sengaja mengecualikan produk nonaktif — bukan bug.
+
 ## 10. Batasan dan tindak lanjut
 
 Belum diverifikasi karena tidak ada database aktif:

@@ -1,6 +1,6 @@
 # PROJECT STATUS — NIAGARA ERP Phase 1
 
-Last updated: 24 November 2026
+Last updated: 26 November 2026
 
 ## Overall status
 
@@ -172,8 +172,52 @@ Routes: `/`, `/login`, `/accounts`, `/dashboard`, `/inventory`, `/inventory/[id]
   - Sale detail shows warehouse name/code (`Gudang` info row); sales list
     gained a warehouse column (`code — name`, hidden below `lg`, `—` for
     legacy nulls).
-- **Pending:** stock-transfer module, warehouse-scoped stock views/reports,
-  FIFO/weighted-average costing.
+- **Step 3C — stock transfers (done):**
+  - Permissions `transfers.view` / `transfers.manage` (OWNER, MANAGER,
+    INVENTORY_STAFF: both; FINANCE: view; CASHIER: none).
+  - `src/lib/queries/transfers.ts` (list with status/date filters, stats,
+    detail, product options with per-warehouse source stock) and
+    `src/lib/actions/transfers.ts` (create draft, complete, cancel) — all
+    company-scoped, `companyId` never trusted from the client.
+  - Workflow: DRAFT → COMPLETED (atomic stock move) or DRAFT → CANCELLED;
+    COMPLETED transfers cannot be edited, cancelled, or deleted —
+    corrections require a separate reverse transfer.
+  - `completeTransferAction`: conditional DRAFT→COMPLETED claim
+    (duplicate/concurrent completion impossible), source ≠ destination,
+    both warehouses same-company + active, conditional source decrement
+    (`quantity >= qty` guard, no negatives), destination increment with
+    auto-create, `TRANSFER_OUT` (negative delta) and `TRANSFER_IN`
+    (positive delta) movements carrying `warehouseId` + `transferId` +
+    warehouse-level previous/new quantities, all in one Prisma
+    transaction; `products.stock_quantity` is never touched so the
+    invariant `SUM(product_stocks) = stock_quantity` holds by
+    construction.
+  - Transfer numbers `TRF-YYYYMMDD-NNNN` per company, generated inside
+    the transaction with P2002 retry.
+  - UI: `/inventory/transfers` (metric cards, search, status filter,
+    history table) and `/inventory/transfers/[id]` detail; multi-row
+    transfer form with product search, source-stock display, and review
+    summary; nav entry "Transfer Stok".
+  - Tests: 114 Vitest pass (13 new covering draft creation, duplicate
+    lines, invalid quantities, same/cross-company/inactive warehouses,
+    insufficient stock, completion balances, movement records, duplicate
+    and concurrent completion, cancellation rules, rollback, RBAC).
+    `tsc`, `lint`, and `npm run build` all pass.
+  - Live Supabase verification: transfer list/stats/detail queries
+    return empty-but-valid results; stock invariant rechecked at 0
+    mismatches.
+- **Data repair (26 Nov 2026):** sale `TRX-20261126-0001` was found with
+  `warehouse_id = NULL` on the sale and its 4 `SALE` movements while only
+  `products.stock_quantity` had been decremented — 4 `product_stocks`
+  mismatches. Root cause unconfirmed (a stale pre-Step-3A app instance is
+  the leading hypothesis, not proven). Repaired in one Serializable
+  transaction with row locks: 4 `product_stocks` decremented (with
+  `quantity >= qty` guard), sale + 4 movements attributed to `Gudang
+  Utama`; affected-row assertions 4/1/4 and in-transaction post-checks
+  all passed. Post-repair: invariant 0 mismatches, 0 negatives, global
+  counts unchanged (219 sales, 610 movements, 47 product_stocks).
+- **Pending:** warehouse-scoped stock views/reports, FIFO/weighted-average
+  costing.
 
 ## Blocked / not verified
 
