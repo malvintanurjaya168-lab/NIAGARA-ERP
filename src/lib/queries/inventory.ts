@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PAGE_SIZE, type StockMovementFilter } from "@/lib/constants";
+import { getInventoryValuation, getProductCostValue } from "@/lib/queries/costing";
 
 export type InventoryStatus = "all" | "in" | "low" | "out" | "attention";
 export type InventorySort = "recent" | "name" | "stock-asc" | "stock-desc" | "value";
@@ -147,10 +148,11 @@ export interface InventoryStats {
   inventoryValue: number;
   totalStock: number;
   categoryCount: number;
+  costingMethod: string;
 }
 
 export async function getInventoryStats(companyId: string): Promise<InventoryStats> {
-  const [totalProducts, activeProducts, lowStock, outOfStock, categoryCount, products] =
+  const [totalProducts, activeProducts, lowStock, outOfStock, categoryCount, products, valuation] =
     await Promise.all([
       prisma.product.count({ where: { companyId } }),
       prisma.product.count({ where: { companyId, isActive: true } }),
@@ -167,16 +169,13 @@ export async function getInventoryStats(companyId: string): Promise<InventorySta
       prisma.category.count({ where: { companyId, isActive: true } }),
       prisma.product.findMany({
         where: { companyId, isActive: true },
-        select: { stockQuantity: true, purchasePrice: true },
+        select: { stockQuantity: true },
       }),
+      getInventoryValuation(companyId),
     ]);
 
-  let inventoryValue = new Prisma.Decimal(0);
   let totalStock = new Prisma.Decimal(0);
   for (const product of products) {
-    inventoryValue = inventoryValue.add(
-      product.stockQuantity.mul(product.purchasePrice),
-    );
     totalStock = totalStock.add(product.stockQuantity);
   }
 
@@ -185,9 +184,10 @@ export async function getInventoryStats(companyId: string): Promise<InventorySta
     activeProducts,
     lowStock,
     outOfStock,
-    inventoryValue: Number(inventoryValue),
+    inventoryValue: valuation.totalValue,
     totalStock: Number(totalStock),
     categoryCount,
+    costingMethod: valuation.method,
   };
 }
 
@@ -370,6 +370,8 @@ export interface ProductDetail {
   movements: ProductMovement[];
   soldUnits: number;
   soldRevenue: number;
+  costingMethod: string;
+  costValue: number | null;
 }
 
 export async function getProductDetail(
@@ -426,6 +428,8 @@ export async function getProductDetail(
     _sum: { baseQuantity: true, subtotal: true },
   });
 
+  const costInfo = await getProductCostValue(companyId, productId);
+
   return {
     id: product.id,
     sku: product.sku,
@@ -462,5 +466,7 @@ export async function getProductDetail(
     })),
     soldUnits: Number(sold._sum.baseQuantity ?? 0),
     soldRevenue: Number(sold._sum.subtotal ?? 0),
+    costingMethod: costInfo.method,
+    costValue: costInfo.value,
   };
 }

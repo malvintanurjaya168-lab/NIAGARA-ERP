@@ -7,12 +7,16 @@ import { Button } from "@/components/ui/button";
 import { ProductForm } from "@/components/inventory/product-form";
 import { requirePagePermission } from "@/lib/auth-guards";
 import { getCategoryOptions } from "@/lib/queries/inventory";
+import { getCompanyCostingMethod } from "@/lib/queries/costing";
 
 export const metadata: Metadata = { title: "Tambah Produk" };
 
 export default async function NewProductPage() {
   const user = await requirePagePermission("inventory.manage");
-  const categories = await getCategoryOptions(user.companyId);
+  const [categories, costingMethod] = await Promise.all([
+    getCategoryOptions(user.companyId),
+    getCompanyCostingMethod(user.companyId),
+  ]);
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -34,7 +38,7 @@ export default async function NewProductPage() {
         title="Informasi Produk"
         description="Harga beli digunakan untuk menghitung HPP dan laba kotor."
       >
-        <ProductForm categories={categories} />
+        <ProductForm categories={categories} costingMethod={costingMethod} />
       </SectionCard>
     </div>
   );

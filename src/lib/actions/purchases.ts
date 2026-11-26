@@ -8,6 +8,7 @@ import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { todayKey } from "@/lib/periods";
 import { applyStockDelta } from "@/lib/stock";
+import { recordCostInbound } from "@/lib/costing";
 import {
   resolveUnit,
   toBaseQuantity,
@@ -864,6 +865,29 @@ export async function receivePurchaseAction(
             await tx.product.updateMany({
               where: { id: item.productId, companyId: user.companyId },
               data: { purchasePrice: item.baseUnitPrice },
+            });
+          }
+
+          // Cost inbound: one layer/balance update per receipt item so each
+          // delivery keeps its own cost provenance.
+          const receiptItems = await tx.purchaseReceiptItem.findMany({
+            where: { receiptId: created.id, companyId: user.companyId },
+            select: {
+              id: true,
+              baseQuantity: true,
+              purchaseItem: {
+                select: { productId: true, baseUnitPrice: true },
+              },
+            },
+          });
+          for (const receiptItem of receiptItems) {
+            await recordCostInbound(tx, {
+              companyId: user.companyId,
+              productId: receiptItem.purchaseItem.productId,
+              quantity: receiptItem.baseQuantity,
+              unitCost: receiptItem.purchaseItem.baseUnitPrice,
+              sourceType: "PURCHASE_RECEIPT",
+              sourceId: receiptItem.id,
             });
           }
 

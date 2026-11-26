@@ -160,6 +160,7 @@ export interface FakePurchaseReceiptItemRow {
 }
 
 export interface FakeSaleItemRow {
+  id?: string;
   productId: string;
   quantity: Prisma.Decimal;
   baseQuantity?: Prisma.Decimal;
@@ -167,7 +168,46 @@ export interface FakeSaleItemRow {
   unitSnapshot?: string;
   sellingPriceSnapshot?: Prisma.Decimal;
   purchaseCostSnapshot?: Prisma.Decimal;
+  costAmount?: Prisma.Decimal | null;
   subtotal?: Prisma.Decimal;
+}
+
+export interface FakeCostLayerRow {
+  id: string;
+  companyId: string;
+  productId: string;
+  sourceType: string;
+  sourceId: string;
+  quantityIn: Prisma.Decimal;
+  quantityRemaining: Prisma.Decimal;
+  unitCost: Prisma.Decimal;
+  receivedAt: Date;
+  createdAt: Date;
+}
+
+export interface FakeCostConsumptionRow {
+  id: string;
+  companyId: string;
+  productId: string;
+  layerId: string;
+  saleId: string | null;
+  saleItemId: string | null;
+  referenceType: string;
+  referenceId: string;
+  quantity: Prisma.Decimal;
+  unitCost: Prisma.Decimal;
+  costAmount: Prisma.Decimal;
+  reversesConsumptionId: string | null;
+  createdAt: Date;
+}
+
+export interface FakeCostBalanceRow {
+  companyId: string;
+  productId: string;
+  averageUnitCost: Prisma.Decimal;
+  totalQuantity: Prisma.Decimal;
+  totalValue: Prisma.Decimal;
+  updatedAt: Date;
 }
 
 export interface FakeSaleRow {
@@ -201,6 +241,12 @@ export const purchaseRows: FakePurchaseRow[] = [];
 export const purchaseItemRows: FakePurchaseItemRow[] = [];
 export const purchaseReceiptRows: FakePurchaseReceiptRow[] = [];
 export const purchaseReceiptItemRows: FakePurchaseReceiptItemRow[] = [];
+export const costLayerRows: FakeCostLayerRow[] = [];
+export const costConsumptionRows: FakeCostConsumptionRow[] = [];
+export const costBalanceRows: FakeCostBalanceRow[] = [];
+
+let fakeCostingMethod = "LAST_COST";
+let fakeCostingActivatedAt: Date | null = null;
 
 let idCounter = 0;
 
@@ -216,6 +262,10 @@ export function resetInventoryRows({
   purchaseItems = [],
   purchaseReceipts = [],
   purchaseReceiptItems = [],
+  costLayers = [],
+  costConsumptions = [],
+  costBalances = [],
+  costingMethod = "LAST_COST",
 }: {
   products?: FakeProductRow[];
   productUnits?: FakeProductUnitRow[];
@@ -228,6 +278,10 @@ export function resetInventoryRows({
   purchaseItems?: FakePurchaseItemRow[];
   purchaseReceipts?: FakePurchaseReceiptRow[];
   purchaseReceiptItems?: FakePurchaseReceiptItemRow[];
+  costLayers?: FakeCostLayerRow[];
+  costConsumptions?: FakeCostConsumptionRow[];
+  costBalances?: FakeCostBalanceRow[];
+  costingMethod?: string;
 } = {}) {
   productRows.length = 0;
   productUnitRows.length = 0;
@@ -240,6 +294,11 @@ export function resetInventoryRows({
   purchaseItemRows.length = 0;
   purchaseReceiptRows.length = 0;
   purchaseReceiptItemRows.length = 0;
+  costLayerRows.length = 0;
+  costConsumptionRows.length = 0;
+  costBalanceRows.length = 0;
+  fakeCostingMethod = costingMethod;
+  fakeCostingActivatedAt = costingMethod === "LAST_COST" ? null : new Date();
   productRows.push(...products);
   productUnitRows.push(...productUnits);
   productStockRows.push(...productStocks);
@@ -251,6 +310,9 @@ export function resetInventoryRows({
   purchaseItemRows.push(...purchaseItems);
   purchaseReceiptRows.push(...purchaseReceipts);
   purchaseReceiptItemRows.push(...purchaseReceiptItems);
+  costLayerRows.push(...costLayers);
+  costConsumptionRows.push(...costConsumptions);
+  costBalanceRows.push(...costBalances);
   partnerRows.length = 0;
   idCounter = 0;
 }
@@ -580,7 +642,13 @@ function makeRowsDelegate<T extends { id: string }>(
       const matched = rows.filter((row) => matchWhere(row as never, args.where));
       for (const row of matched) {
         for (const [field, value] of Object.entries(args.data)) {
-          if (field === "stockQuantity" || field === "quantity") {
+          const current = (row as Record<string, unknown>)[field];
+          const isNumericUpdate =
+            current instanceof Prisma.Decimal ||
+            (value !== null &&
+              typeof value === "object" &&
+              ("increment" in value || "decrement" in value));
+          if (isNumericUpdate) {
             applyNumericUpdate(row as never, field, { [field]: value });
           } else {
             (row as Record<string, unknown>)[field] = value;
@@ -615,6 +683,10 @@ function decorateProduct<T>(row: T): T {
   return {
     ...product,
     productUnits: unitsOf(product),
+    productStocks: productStockRows.filter(
+      (stock) =>
+        stock.productId === product.id && stock.companyId === product.companyId,
+    ),
     _count: { saleItems: saleItemCount, stockMovements: movementCount },
   } as T;
 }
@@ -756,13 +828,13 @@ const saleDelegate = {
     data: Record<string, unknown>;
     select?: unknown;
   }) {
+    const { items, ...rest } = args.data;
     const nestedItems =
-      (args.data.items as { create?: Record<string, unknown>[] } | undefined)
-        ?.create ?? [];
-    const rest = { ...args.data };
-    delete rest.items;
+      (items as { create?: Record<string, unknown>[] } | undefined)?.create ??
+      [];
+    const saleId = `sale-${++idCounter}`;
     const row: FakeSaleRow = {
-      id: `sale-${++idCounter}`,
+      id: saleId,
       companyId: "",
       transactionNumber: "",
       cashierId: "",
@@ -776,7 +848,8 @@ const saleDelegate = {
       voidReason: null,
       createdAt: new Date(),
       ...rest,
-      items: nestedItems.map((item) => ({
+      items: nestedItems.map((item, index) => ({
+        id: `saleitem-${saleId}-${index}`,
         productId: String(item.productId),
         quantity: item.quantity as Prisma.Decimal,
         baseQuantity:
@@ -786,10 +859,29 @@ const saleDelegate = {
           (item.conversionFactorSnapshot as Prisma.Decimal | undefined) ??
           new Prisma.Decimal(1),
         unitSnapshot: item.unitSnapshot as string | undefined,
+        sellingPriceSnapshot:
+          (item.sellingPriceSnapshot as Prisma.Decimal | undefined) ??
+          new Prisma.Decimal(0),
+        purchaseCostSnapshot:
+          (item.purchaseCostSnapshot as Prisma.Decimal | undefined) ??
+          new Prisma.Decimal(0),
+        costAmount:
+          (item.costAmount as Prisma.Decimal | null | undefined) ?? null,
+        subtotal:
+          (item.subtotal as Prisma.Decimal | undefined) ??
+          new Prisma.Decimal(0),
       })),
     } as FakeSaleRow;
     saleRows.push(row);
-    return { id: row.id, transactionNumber: row.transactionNumber };
+    return {
+      id: row.id,
+      transactionNumber: row.transactionNumber,
+      items: row.items.map((item) => ({
+        id: item.id,
+        productId: item.productId,
+        unitSnapshot: item.unitSnapshot,
+      })),
+    };
   },
   async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
     const matched = saleRows.filter((row) => matchWhere(row as never, args.where));
@@ -1235,6 +1327,239 @@ const purchaseReceiptDelegate = {
   },
 };
 
+const companyDelegate = {
+  async findUnique() {
+    return {
+      id: "co-a",
+      costingMethod: fakeCostingMethod,
+      costingActivatedAt: fakeCostingActivatedAt,
+    };
+  },
+  async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
+    const where = args.where ?? {};
+    const eligible =
+      fakeCostingMethod === "LAST_COST" &&
+      fakeCostingActivatedAt === null &&
+      (where.costingMethod === undefined ||
+        where.costingMethod === fakeCostingMethod) &&
+      (where.costingActivatedAt === undefined ||
+        where.costingActivatedAt === null);
+    if (!eligible) return { count: 0 };
+    if (args.data.costingMethod !== undefined) {
+      fakeCostingMethod = String(args.data.costingMethod);
+    }
+    if (args.data.costingActivatedAt !== undefined) {
+      fakeCostingActivatedAt = args.data.costingActivatedAt as Date;
+    }
+    return { count: 1 };
+  },
+};
+
+function sortCostLayers(rows: FakeCostLayerRow[]): FakeCostLayerRow[] {
+  return [...rows].sort((a, b) => {
+    const time = a.receivedAt.getTime() - b.receivedAt.getTime();
+    return time !== 0 ? time : a.id.localeCompare(b.id);
+  });
+}
+
+const costLayerDelegate = {
+  async findMany(
+    args: { where?: Where; orderBy?: unknown } = {},
+  ): Promise<FakeCostLayerRow[]> {
+    const matched = costLayerRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    return sortCostLayers(matched);
+  },
+  async create(args: { data: Record<string, unknown> }) {
+    const row: FakeCostLayerRow = {
+      id: `layer-${++idCounter}`,
+      companyId: "",
+      productId: "",
+      sourceType: "OPENING",
+      sourceId: "",
+      quantityIn: new Prisma.Decimal(0),
+      quantityRemaining: new Prisma.Decimal(0),
+      unitCost: new Prisma.Decimal(0),
+      receivedAt: new Date(),
+      createdAt: new Date(),
+      ...args.data,
+    } as FakeCostLayerRow;
+    costLayerRows.push(row);
+    return row;
+  },
+  async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
+    const matched = costLayerRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    for (const row of matched) {
+      for (const [field, value] of Object.entries(args.data)) {
+        applyNumericUpdate(row as never, field, { [field]: value });
+      }
+    }
+    return { count: matched.length };
+  },
+  async count(args: { where?: Where } = {}) {
+    return costLayerRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    ).length;
+  },
+  async aggregate(args: { where?: Where; _sum?: Record<string, boolean> }) {
+    const matched = costLayerRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    const sum = matched.reduce(
+      (acc, row) => acc.add(row.quantityRemaining),
+      new Prisma.Decimal(0),
+    );
+    return { _sum: { quantityRemaining: sum } };
+  },
+};
+
+const costConsumptionDelegate = makeRowsDelegate(costConsumptionRows, () => ({
+  companyId: "",
+  productId: "",
+  layerId: "",
+  saleId: null,
+  saleItemId: null,
+  referenceType: "",
+  referenceId: "",
+  quantity: new Prisma.Decimal(0),
+  unitCost: new Prisma.Decimal(0),
+  costAmount: new Prisma.Decimal(0),
+  reversesConsumptionId: null,
+  createdAt: new Date(),
+}));
+
+const costBalanceDelegate = {
+  async findUnique(args: {
+    where?: { companyId_productId?: { companyId: string; productId: string } };
+  }) {
+    const key = args.where?.companyId_productId;
+    if (!key) return null;
+    return (
+      costBalanceRows.find(
+        (row) =>
+          row.companyId === key.companyId && row.productId === key.productId,
+      ) ?? null
+    );
+  },
+  async create(args: { data: Record<string, unknown> }) {
+    const row: FakeCostBalanceRow = {
+      companyId: String(args.data.companyId),
+      productId: String(args.data.productId),
+      averageUnitCost: args.data.averageUnitCost as Prisma.Decimal,
+      totalQuantity: args.data.totalQuantity as Prisma.Decimal,
+      totalValue: args.data.totalValue as Prisma.Decimal,
+      updatedAt: new Date(),
+      ...args.data,
+    } as FakeCostBalanceRow;
+    costBalanceRows.push(row);
+    return row;
+  },
+  async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
+    const where = args.where ?? {};
+    const matched = costBalanceRows.filter(
+      (row) =>
+        (where.companyId === undefined || row.companyId === where.companyId) &&
+        (where.productId === undefined || row.productId === where.productId) &&
+        (where.totalQuantity === undefined ||
+          (row.totalQuantity as Prisma.Decimal).equals(
+            where.totalQuantity as Prisma.Decimal,
+          )) &&
+        (where.totalValue === undefined ||
+          (row.totalValue as Prisma.Decimal).equals(
+            where.totalValue as Prisma.Decimal,
+          )),
+    );
+    for (const row of matched) {
+      for (const [field, value] of Object.entries(args.data)) {
+        applyNumericUpdate(row as never, field, { [field]: value });
+      }
+      row.updatedAt = new Date();
+    }
+    return { count: matched.length };
+  },
+  async count(args: { where?: Where } = {}) {
+    const where = args.where ?? {};
+    return costBalanceRows.filter(
+      (row) =>
+        (where.companyId === undefined || row.companyId === where.companyId) &&
+        (where.productId === undefined || row.productId === where.productId),
+    ).length;
+  },
+  async aggregate(args: { where?: Where }) {
+    const where = args.where ?? {};
+    const matched = costBalanceRows.filter(
+      (row) =>
+        (where.companyId === undefined || row.companyId === where.companyId) &&
+        (where.productId === undefined || row.productId === where.productId),
+    );
+    const sum = matched.reduce(
+      (acc, row) => acc.add(row.totalValue),
+      new Prisma.Decimal(0),
+    );
+    return { _sum: { totalValue: sum } };
+  },
+};
+
+const saleItemDelegate = {
+  async update(args: { where?: Where; data: Record<string, unknown> }) {
+    const id = String(args.where?.id ?? "");
+    for (const sale of saleRows) {
+      const item = sale.items.find((candidate) => candidate.id === id);
+      if (item) {
+        Object.assign(item, args.data);
+        return item;
+      }
+    }
+    const error = new Error("Record to update not found.") as Error & {
+      code?: string;
+    };
+    error.code = "P2025";
+    throw error;
+  },
+  async findMany(args: { where?: Where } = {}) {
+    const saleId = args.where?.saleId as string | undefined;
+    const items: Record<string, unknown>[] = [];
+    for (const sale of saleRows) {
+      if (saleId && sale.id !== saleId) continue;
+      for (const item of sale.items) {
+        items.push({ ...item, saleId: sale.id });
+      }
+    }
+    return items;
+  },
+};
+
+const purchaseReceiptItemDelegate = {
+  async findMany(
+    args: { where?: Where; select?: unknown } = {},
+  ): Promise<Record<string, unknown>[]> {
+    const where = args.where ?? {};
+    return purchaseReceiptItemRows
+      .filter(
+        (row) =>
+          (where.receiptId === undefined || row.receiptId === where.receiptId) &&
+          (where.companyId === undefined || row.companyId === where.companyId),
+      )
+      .map((row) => {
+        const purchaseItem = purchaseItemRows.find(
+          (candidate) => candidate.id === row.purchaseItemId,
+        );
+        return {
+          ...row,
+          purchaseItem: purchaseItem
+            ? {
+                productId: purchaseItem.productId,
+                baseUnitPrice: purchaseItem.baseUnitPrice,
+              }
+            : null,
+        };
+      });
+  },
+};
+
 const categoryDelegate = makeRowsDelegate<{
   id: string;
   companyId: string;
@@ -1266,6 +1591,12 @@ interface FakeInventoryClient {
   purchase: typeof purchaseDelegate;
   purchaseItem: typeof purchaseItemDelegate;
   purchaseReceipt: typeof purchaseReceiptDelegate;
+  purchaseReceiptItem: typeof purchaseReceiptItemDelegate;
+  saleItem: typeof saleItemDelegate;
+  company: typeof companyDelegate;
+  inventoryCostLayer: typeof costLayerDelegate;
+  inventoryCostConsumption: typeof costConsumptionDelegate;
+  productCostBalance: typeof costBalanceDelegate;
   businessPartner: (typeof fakePartnerPrisma)["businessPartner"];
   category: Delegate;
   $transaction(
@@ -1300,9 +1631,15 @@ function snapshotRows() {
     purchaseItemRows,
     purchaseReceiptRows,
     purchaseReceiptItemRows,
+    costLayerRows,
+    costConsumptionRows,
+    costBalanceRows,
     warehouseRows,
   ].map((rows) => rows.map((row) => cloneValue(row)));
 }
+
+let snapshotCostingMethod = "LAST_COST";
+let snapshotCostingActivatedAt: Date | null = null;
 
 function restoreRows(snapshot: unknown[][]) {
   const targets = [
@@ -1317,6 +1654,9 @@ function restoreRows(snapshot: unknown[][]) {
     purchaseItemRows,
     purchaseReceiptRows,
     purchaseReceiptItemRows,
+    costLayerRows,
+    costConsumptionRows,
+    costBalanceRows,
     warehouseRows,
   ];
   targets.forEach((rows, index) => {
@@ -1358,14 +1698,24 @@ const client: FakeInventoryClient = {
   purchase: purchaseDelegate,
   purchaseItem: purchaseItemDelegate,
   purchaseReceipt: purchaseReceiptDelegate,
+  purchaseReceiptItem: purchaseReceiptItemDelegate,
+  saleItem: saleItemDelegate,
+  company: companyDelegate,
+  inventoryCostLayer: costLayerDelegate,
+  inventoryCostConsumption: costConsumptionDelegate,
+  productCostBalance: costBalanceDelegate,
   businessPartner: fakePartnerPrisma.businessPartner,
   category: categoryDelegate as never,
   async $transaction(callback) {
     const snapshot = snapshotRows();
+    snapshotCostingMethod = fakeCostingMethod;
+    snapshotCostingActivatedAt = fakeCostingActivatedAt;
     try {
       return await callback(client);
     } catch (error) {
       restoreRows(snapshot);
+      fakeCostingMethod = snapshotCostingMethod;
+      fakeCostingActivatedAt = snapshotCostingActivatedAt;
       throw error;
     }
   },

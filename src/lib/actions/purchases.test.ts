@@ -9,6 +9,9 @@ import {
 } from "@/lib/actions/purchases";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
+  costBalanceRows,
+  costLayerRows,
+  fakeInventoryPrisma,
   makeProduct,
   makeProductStock,
   makeProductUnit,
@@ -567,5 +570,58 @@ describe("stock invariant", () => {
       .reduce((total, row) => total.add(row.quantity), new Prisma.Decimal(0));
     expect(sum.toString()).toBe(product.stockQuantity.toString());
     expect(sum.toString()).toBe("15");
+  });
+});
+
+describe("purchase receipt costing", () => {
+  async function receiveFull() {
+    const purchaseId = await createOrderedPurchase();
+    const result = await receivePurchaseAction(
+      undefined,
+      fd({
+        purchaseId,
+        clientRequestId: "99999999-1111-4999-8999-999999999997",
+        items: itemsJson([
+          { purchaseItemId: purchaseItemRows[0].id, quantity: 2 },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(true);
+    return purchaseId;
+  }
+
+  it("creates no cost records under LAST_COST", async () => {
+    await receiveFull();
+    expect(costLayerRows).toHaveLength(0);
+    expect(costBalanceRows).toHaveLength(0);
+  });
+
+  it("creates a PURCHASE_RECEIPT layer under FIFO", async () => {
+    await fakeInventoryPrisma.company.updateMany({
+      where: { costingActivatedAt: null },
+      data: { costingMethod: "FIFO", costingActivatedAt: new Date() },
+    });
+    await receiveFull();
+    expect(costLayerRows).toHaveLength(1);
+    const layer = costLayerRows[0];
+    expect(layer.sourceType).toBe("PURCHASE_RECEIPT");
+    expect(layer.sourceId).toBe(purchaseReceiptItemRows[0].id);
+    expect(layer.quantityRemaining.toString()).toBe("20");
+    expect(layer.unitCost.toString()).toBe("10000");
+    expect(productRows[0].purchasePrice.toString()).toBe("10000");
+  });
+
+  it("blends the receipt into ProductCostBalance under WEIGHTED_AVERAGE", async () => {
+    await fakeInventoryPrisma.company.updateMany({
+      where: { costingActivatedAt: null },
+      data: { costingMethod: "WEIGHTED_AVERAGE", costingActivatedAt: new Date() },
+    });
+    await receiveFull();
+    expect(costBalanceRows).toHaveLength(1);
+    const balance = costBalanceRows[0];
+    expect(balance.totalQuantity.toString()).toBe("20");
+    expect(balance.totalValue.toString()).toBe("200000");
+    expect(balance.averageUnitCost.toString()).toBe("10000");
+    expect(costLayerRows).toHaveLength(0);
   });
 });

@@ -60,6 +60,7 @@ export default async function EditProductPage({
             isActive: product.isActive,
             units: product.units,
           }}
+          costingMethod={product.costingMethod}
         />
       </SectionCard>
     </div>

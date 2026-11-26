@@ -72,6 +72,19 @@ enum PartnerType {
   BOTH
 }
 
+enum CostingMethod {
+  LAST_COST
+  WEIGHTED_AVERAGE
+  FIFO
+}
+
+enum CostLayerSource {
+  OPENING
+  PURCHASE_RECEIPT
+  STOCK_IN
+  SALE_VOID_RETURN
+}
+
 // ---------------------------------------------------------------------------
 // Product unit (tiered unit of measure)
 // ---------------------------------------------------------------------------
@@ -127,6 +140,8 @@ model Company {
   currency             String   @default("IDR")
   fiscalYearStartMonth Int      @default(1) @map("fiscal_year_start_month") @db.SmallInt
   timezone             String   @default("Asia/Jakarta")
+  costingMethod        CostingMethod @default(LAST_COST) @map("costing_method")
+  costingActivatedAt   DateTime? @map("costing_activated_at") @db.Timestamptz(6)
   createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -146,6 +161,9 @@ model Company {
   purchaseItems      PurchaseItem[]
   purchaseReceipts   PurchaseReceipt[]
   purchaseReceiptItems PurchaseReceiptItem[]
+  costLayers         InventoryCostLayer[]
+  costConsumptions   InventoryCostConsumption[]
+  costBalances       ProductCostBalance[]
 
   @@map("companies")
 }
@@ -227,6 +245,9 @@ model Product {
   transferItems  StockTransferItem[]
   productUnits   ProductUnit[]
   purchaseItems  PurchaseItem[]
+  costLayers     InventoryCostLayer[]
+  costConsumptions InventoryCostConsumption[]
+  costBalance    ProductCostBalance?
 
   @@unique([companyId, id])
   @@unique([companyId, sku])
@@ -261,7 +282,9 @@ model Sale {
   voidedBy  User?      @relation("VoidedSales", fields: [voidedById], references: [id], onDelete: Restrict)
   warehouse Warehouse? @relation(fields: [companyId, warehouseId], references: [companyId, id], onDelete: Restrict)
   items     SaleItem[]
+  costConsumptions InventoryCostConsumption[]
 
+  @@unique([companyId, id])
   @@unique([companyId, transactionNumber])
   @@unique([companyId, clientRequestId])
   @@index([companyId, soldAt])
@@ -292,12 +315,18 @@ model SaleItem {
   sellingPriceSnapshot Decimal  @map("selling_price_snapshot") @db.Decimal(18, 2)
   // purchase cost per BASE unit at transaction time
   purchaseCostSnapshot Decimal  @map("purchase_cost_snapshot") @db.Decimal(18, 2)
+  // Authoritative line COGS when populated by the costing engine
+  // (WEIGHTED_AVERAGE / FIFO). NULL for LAST_COST and legacy rows.
+  // Reports use: costAmount ?? (purchaseCostSnapshot × baseQuantity).
+  costAmount          Decimal?  @map("cost_amount") @db.Decimal(18, 2)
   subtotal             Decimal  @db.Decimal(18, 2)
   createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Restrict)
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  costConsumptions InventoryCostConsumption[]
 
+  @@unique([saleId, productId, id])
   @@index([saleId])
   @@index([productId])
   @@map("sale_items")
@@ -625,4 +654,84 @@ model PurchaseReceiptItem {
   @@index([companyId, purchaseItemId])
   @@index([companyId, purchaseId])
   @@map("purchase_receipt_items")
+}
+
+// ---------------------------------------------------------------------------
+// Inventory costing (Step 4D) — company-wide LAST_COST / WEIGHTED_AVERAGE / FIFO
+// ---------------------------------------------------------------------------
+// Cost layers and balances are company-wide (NOT warehouse-specific) so stock
+// transfers between warehouses remain cost-neutral. Physical quantities stay
+// per-warehouse in ProductStock; cost records key on (companyId, productId).
+
+model InventoryCostLayer {
+  id               String          @id @default(uuid()) @db.Uuid
+  companyId        String          @map("company_id") @db.Uuid
+  productId        String          @map("product_id") @db.Uuid
+  sourceType       CostLayerSource @map("source_type")
+  sourceId         String          @map("source_id") @db.Uuid
+  quantityIn       Decimal         @map("quantity_in") @db.Decimal(18, 3)
+  quantityRemaining Decimal        @map("quantity_remaining") @db.Decimal(18, 3)
+  unitCost         Decimal         @map("unit_cost") @db.Decimal(18, 6)
+  receivedAt       DateTime        @default(now()) @map("received_at") @db.Timestamptz(6)
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  product   Product   @relation(fields: [companyId, productId], references: [companyId, id], onDelete: Restrict)
+  consumptions InventoryCostConsumption[]
+
+  @@unique([companyId, productId, id])
+  @@unique([companyId, productId, sourceType, sourceId])
+  @@index([companyId, productId, quantityRemaining, receivedAt])
+  @@map("inventory_cost_layers")
+}
+
+model InventoryCostConsumption {
+  id                     String   @id @default(uuid()) @db.Uuid
+  companyId              String   @map("company_id") @db.Uuid
+  productId              String   @map("product_id") @db.Uuid
+  layerId                String   @map("layer_id") @db.Uuid
+  saleId                 String?  @map("sale_id") @db.Uuid
+  saleItemId             String?  @map("sale_item_id") @db.Uuid
+  referenceType          String   @map("reference_type")
+  referenceId            String   @map("reference_id") @db.Uuid
+  quantity               Decimal  @db.Decimal(18, 3)
+  unitCost               Decimal  @map("unit_cost") @db.Decimal(18, 6)
+  costAmount             Decimal  @map("cost_amount") @db.Decimal(18, 2)
+  reversesConsumptionId  String?  @map("reverses_consumption_id") @db.Uuid
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  product   Product   @relation(fields: [companyId, productId], references: [companyId, id], onDelete: Restrict)
+  layer     InventoryCostLayer @relation(fields: [companyId, productId, layerId], references: [companyId, productId, id], onDelete: Restrict, map: "inventory_cost_consumptions_layer_fkey")
+  sale      Sale?   @relation(fields: [companyId, saleId], references: [companyId, id], onDelete: Restrict, map: "inventory_cost_consumptions_sale_fkey")
+  saleItem  SaleItem? @relation(fields: [saleId, productId, saleItemId], references: [saleId, productId, id], onDelete: Restrict, map: "inventory_cost_consumptions_sale_item_fkey")
+  reversedConsumption InventoryCostConsumption? @relation("ConsumptionReversal", fields: [companyId, productId, layerId, saleId, saleItemId, reversesConsumptionId], references: [companyId, productId, layerId, saleId, saleItemId, id], onDelete: Restrict, map: "inventory_cost_consumptions_reversal_fkey")
+  reversalOf InventoryCostConsumption[] @relation("ConsumptionReversal")
+  // Narrower self-FK: validates company/product/layer for EVERY reversal,
+  // including non-sale consumptions whose sale_id/sale_item_id are NULL
+  // (MATCH SIMPLE would skip the six-column FK in that case).
+  reversedCoreConsumption InventoryCostConsumption? @relation("ConsumptionCoreReversal", fields: [companyId, productId, layerId, reversesConsumptionId], references: [companyId, productId, layerId, id], onDelete: Restrict, map: "inventory_cost_consumptions_core_reversal_fkey")
+  coreReversalOf InventoryCostConsumption[] @relation("ConsumptionCoreReversal")
+
+  @@unique([companyId, productId, layerId, id], map: "inventory_cost_consumptions_company_product_layer_id_key")
+  @@unique([companyId, productId, layerId, saleId, saleItemId, id], map: "inventory_cost_consumptions_company_product_layer_sale_item_key")
+  @@unique([companyId, reversesConsumptionId])
+  @@index([companyId, productId])
+  @@index([companyId, referenceType, referenceId])
+  @@map("inventory_cost_consumptions")
+}
+
+model ProductCostBalance {
+  companyId       String   @map("company_id") @db.Uuid
+  productId       String   @map("product_id") @db.Uuid
+  averageUnitCost Decimal  @map("average_unit_cost") @db.Decimal(18, 6)
+  totalQuantity   Decimal  @map("total_quantity") @db.Decimal(18, 3)
+  totalValue      Decimal  @map("total_value") @db.Decimal(24, 6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [companyId, productId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([companyId, productId])
+  @@map("product_cost_balances")
 }

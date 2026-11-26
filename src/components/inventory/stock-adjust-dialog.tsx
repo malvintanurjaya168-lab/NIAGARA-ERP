@@ -44,6 +44,7 @@ interface StockAdjustDialogProps {
   stock: number;
   warehouses: ProductWarehouseStock[];
   units?: StockAdjustUnit[];
+  costingMethod?: string;
 }
 
 const TYPES = [
@@ -59,6 +60,7 @@ export function StockAdjustDialog({
   stock,
   warehouses,
   units = [],
+  costingMethod = "LAST_COST",
 }: StockAdjustDialogProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -102,6 +104,9 @@ export function StockAdjustDialog({
       : movementType === "STOCK_OUT"
         ? "Jumlah ini akan dikurangi dari stok saat ini."
         : "Masukkan jumlah fisik hasil hitung ulang. Stok akan diset ke angka ini.";
+
+  const costingActive = costingMethod !== "LAST_COST";
+  const showUnitCost = costingActive && movementType !== "STOCK_OUT";
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -242,6 +247,30 @@ export function StockAdjustDialog({
             <p className="text-[10.5px] text-muted-foreground">{helper}</p>
             <FieldError messages={errors?.quantity} />
           </div>
+
+          {showUnitCost ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="unitCost">Harga Pokok per {unit}</Label>
+              <Input
+                id="unitCost"
+                name="unitCost"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0"
+                required={movementType === "STOCK_IN"}
+                aria-invalid={Boolean(errors?.unitCost)}
+              />
+              <p className="text-[10.5px] text-muted-foreground">
+                Wajib untuk penambahan stok saat costing{" "}
+                {costingMethod === "FIFO" ? "FIFO" : "Rata-rata"} aktif.
+                {movementType === "ADJUSTMENT"
+                  ? " Diabaikan jika stok berkurang."
+                  : ""}
+              </p>
+              <FieldError messages={errors?.unitCost} />
+            </div>
+          ) : null}
 
           <div className="space-y-1.5">
             <Label htmlFor="reason">Alasan / Catatan</Label>

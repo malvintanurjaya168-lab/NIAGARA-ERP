@@ -7,6 +7,10 @@ import {
 } from "@/lib/actions/transfers";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
+  costBalanceRows,
+  costConsumptionRows,
+  costLayerRows,
+  fakeInventoryPrisma,
   makeProduct,
   makeProductStock,
   makeProductUnit,
@@ -375,5 +379,47 @@ describe("cancelTransferAction", () => {
     );
     expect(result.ok).toBe(false);
     expect(stockTransferRows[0]?.status).toBe("COMPLETED");
+  });
+});
+
+describe("transfer costing neutrality", () => {
+  const dec = (v: string | number) => new Prisma.Decimal(v);
+
+  it("does not touch cost layers or balances under FIFO", async () => {
+    await fakeInventoryPrisma.company.updateMany({
+      where: { costingActivatedAt: null },
+      data: { costingMethod: "FIFO", costingActivatedAt: new Date() },
+    });
+    costLayerRows.push({
+      id: "cl-1",
+      companyId: "co-a",
+      productId: PROD,
+      sourceType: "OPENING",
+      sourceId: "init",
+      quantityIn: dec(14),
+      quantityRemaining: dec(14),
+      unitCost: dec(700),
+      receivedAt: new Date("2026-01-01T00:00:00Z"),
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+
+    seedDraft();
+    const result = await completeTransferAction(
+      undefined,
+      fd({ transferId: T1 }),
+    );
+    expect(result.ok).toBe(true);
+
+    // Physical stock moved between warehouses; company total unchanged.
+    expect(productStockRows.find((r) => r.id === "ps-1")?.quantity.toString()).toBe("7");
+    expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("7");
+    expect(productRows[0]?.stockQuantity.toString()).toBe("14");
+
+    // Cost records untouched: still one layer, fully remaining, no consumptions.
+    expect(costLayerRows).toHaveLength(1);
+    expect(costLayerRows[0].quantityRemaining.toString()).toBe("14");
+    expect(costLayerRows[0].unitCost.toString()).toBe("700");
+    expect(costConsumptionRows).toHaveLength(0);
+    expect(costBalanceRows).toHaveLength(0);
   });
 });

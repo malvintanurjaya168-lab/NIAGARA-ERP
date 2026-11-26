@@ -7,6 +7,10 @@ import {
 } from "@/lib/actions/inventory";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
+  costBalanceRows,
+  costConsumptionRows,
+  costLayerRows,
+  fakeInventoryPrisma,
   makeProduct,
   makeProductStock,
   makeProductUnit,
@@ -448,5 +452,156 @@ describe("updateProductAction units", () => {
     );
     expect(result.ok).toBe(false);
     expect(productRows[0]?.unit).toBe("pcs");
+  });
+});
+
+describe("inventory costing integration", () => {
+  const dec = (v: string | number) => new Prisma.Decimal(v);
+
+  function activate(method: "FIFO" | "WEIGHTED_AVERAGE") {
+    return fakeInventoryPrisma.company.updateMany({
+      where: { costingActivatedAt: null },
+      data: { costingMethod: method, costingActivatedAt: new Date() },
+    });
+  }
+
+  function stockInFd(extra: Record<string, string> = {}) {
+    return fd({
+      productId: PROD,
+      warehouseId: WH,
+      movementType: "STOCK_IN",
+      quantity: "5",
+      reason: "Stok masuk",
+      ...extra,
+    });
+  }
+
+  it("requires an explicit unitCost for positive adjustments under FIFO", async () => {
+    await activate("FIFO");
+    const missing = await adjustStockAction(undefined, stockInFd());
+    expect(missing.ok).toBe(false);
+
+    const result = await adjustStockAction(
+      undefined,
+      stockInFd({ unitCost: "750" }),
+    );
+    expect(result.ok).toBe(true);
+    const layer = costLayerRows.find((l) => l.sourceType === "STOCK_IN")!;
+    expect(layer.quantityRemaining.toString()).toBe("5");
+    expect(layer.unitCost.toString()).toBe("750");
+    expect(layer.sourceId).toBe(stockMovementRows.at(-1)!.id);
+  });
+
+  it("consumes FIFO layers on negative adjustments", async () => {
+    await activate("FIFO");
+    costLayerRows.push({
+      id: "cl-1",
+      companyId: "co-a",
+      productId: PROD,
+      sourceType: "OPENING",
+      sourceId: "init",
+      quantityIn: dec(20),
+      quantityRemaining: dec(20),
+      unitCost: dec(500),
+      receivedAt: new Date("2026-01-01T00:00:00Z"),
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+
+    const result = await adjustStockAction(
+      undefined,
+      fd({
+        productId: PROD,
+        warehouseId: WH,
+        movementType: "STOCK_OUT",
+        quantity: "4",
+        reason: "Barang rusak",
+      }),
+    );
+    expect(result.ok).toBe(true);
+    expect(
+      costLayerRows.find((l) => l.id === "cl-1")?.quantityRemaining.toString(),
+    ).toBe("16");
+    expect(costConsumptionRows).toHaveLength(1);
+    expect(costConsumptionRows[0].referenceType).toBe("MANUAL");
+  });
+
+  it("blends positive adjustments into the weighted average", async () => {
+    await activate("WEIGHTED_AVERAGE");
+    costBalanceRows.push({
+      companyId: "co-a",
+      productId: PROD,
+      averageUnitCost: dec(1000),
+      totalQuantity: dec(14),
+      totalValue: dec(14000),
+      updatedAt: new Date(),
+    });
+
+    const missing = await adjustStockAction(undefined, stockInFd());
+    expect(missing.ok).toBe(false);
+
+    const result = await adjustStockAction(
+      undefined,
+      stockInFd({ unitCost: "2000" }),
+    );
+    expect(result.ok).toBe(true);
+    const balance = costBalanceRows[0];
+    expect(balance.totalQuantity.toString()).toBe("19");
+    expect(balance.totalValue.toString()).toBe("24000"); // 14000 + 5*2000
+    expect(balance.averageUnitCost.toString()).toBe("1263.157895");
+  });
+
+  it("does not require unitCost under LAST_COST", async () => {
+    const result = await adjustStockAction(undefined, stockInFd());
+    expect(result.ok).toBe(true);
+    expect(costLayerRows).toHaveLength(0);
+    expect(costBalanceRows).toHaveLength(0);
+  });
+
+  it("creates an OPENING layer for product opening stock under FIFO", async () => {
+    await activate("FIFO");
+    const result = await createProductAction(
+      undefined,
+      fd({
+        name: "Produk FIFO",
+        sku: "FIFO-1",
+        categoryId: "",
+        unit: "pcs",
+        purchasePrice: "1200",
+        sellingPrice: "2000",
+        minimumStock: "0",
+        stockQuantity: "7",
+        isActive: "on",
+      }),
+    );
+    expect(result.ok).toBe(true);
+    const created = productRows.find((row) => row.sku === "FIFO-1")!;
+    const layer = costLayerRows.find((l) => l.productId === created.id)!;
+    expect(layer.sourceType).toBe("OPENING");
+    expect(layer.quantityRemaining.toString()).toBe("7");
+    expect(layer.unitCost.toString()).toBe("1200");
+  });
+
+  it("creates a cost balance for product opening stock under WEIGHTED_AVERAGE", async () => {
+    await activate("WEIGHTED_AVERAGE");
+    const result = await createProductAction(
+      undefined,
+      fd({
+        name: "Produk AVG",
+        sku: "AVG-1",
+        categoryId: "",
+        unit: "pcs",
+        purchasePrice: "800",
+        sellingPrice: "1500",
+        minimumStock: "0",
+        stockQuantity: "4",
+        isActive: "on",
+      }),
+    );
+    expect(result.ok).toBe(true);
+    const created = productRows.find((row) => row.sku === "AVG-1")!;
+    const balance = costBalanceRows.find((b) => b.productId === created.id)!;
+    expect(balance.totalQuantity.toString()).toBe("4");
+    expect(balance.totalValue.toString()).toBe("3200");
+    expect(balance.averageUnitCost.toString()).toBe("800");
   });
 });

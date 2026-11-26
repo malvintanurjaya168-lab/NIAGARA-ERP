@@ -2,6 +2,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PAYMENT_METHODS } from "@/lib/constants";
 import { dayKeyOf, eachDayKey } from "@/lib/periods";
+import { effectiveItemCOGS } from "@/lib/costing";
 
 export interface ReportSeriesPoint {
   date: string;
@@ -66,6 +67,7 @@ export async function getFinancialReport(
           quantity: true,
           baseQuantity: true,
           purchaseCostSnapshot: true,
+          costAmount: true,
           subtotal: true,
         },
       },
@@ -122,7 +124,7 @@ export async function getFinancialReport(
     paymentMap.set(sale.paymentMethod, payment);
 
     for (const item of sale.items) {
-      const itemCost = item.purchaseCostSnapshot.mul(item.baseQuantity);
+      const itemCost = effectiveItemCOGS(item);
       cogs = cogs.add(itemCost);
       day.cogs = day.cogs.add(itemCost);
       itemCount = itemCount.add(item.baseQuantity);

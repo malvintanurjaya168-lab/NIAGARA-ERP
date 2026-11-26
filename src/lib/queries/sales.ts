@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { SALES_PAGE_SIZE } from "@/lib/constants";
+import { effectiveItemCOGS } from "@/lib/costing";
 
 export interface SalesListParams {
   companyId: string;
@@ -228,6 +229,7 @@ export async function getSaleDetail(
           conversionFactorSnapshot: true,
           sellingPriceSnapshot: true,
           purchaseCostSnapshot: true,
+          costAmount: true,
           subtotal: true,
           product: { select: { unit: true } },
         },
@@ -238,7 +240,7 @@ export async function getSaleDetail(
   if (!sale) return null;
 
   const cogs = sale.items.reduce(
-    (sum, item) => sum.add(item.purchaseCostSnapshot.mul(item.baseQuantity)),
+    (sum, item) => sum.add(effectiveItemCOGS(item)),
     new Prisma.Decimal(0),
   );
 

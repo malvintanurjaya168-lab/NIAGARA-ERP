@@ -9,6 +9,11 @@ import { ActionError, type ActionResult } from "@/lib/errors";
 import { formatQuantity } from "@/lib/format";
 import { applyStockDelta } from "@/lib/stock";
 import {
+  consumeCostOutbound,
+  getCostingMethod,
+  recordCostInbound,
+} from "@/lib/costing";
+import {
   normalizeUnitLabel,
   resolveUnit,
   toBaseQuantity,
@@ -181,6 +186,14 @@ const adjustSchema = z
           ? undefined
           : value,
       z.string().uuid("Satuan tidak valid.").optional(),
+    ),
+    unitCost: z.preprocess(
+      (value) =>
+        value === null ||
+        (typeof value === "string" && value.trim() === "")
+          ? undefined
+          : value,
+      z.coerce.number().positive("Harga pokok harus lebih dari 0.").optional(),
     ),
     reason: z
       .string()
@@ -396,6 +409,15 @@ export async function createProductAction(
             createdById: user.id,
           },
         });
+
+        await recordCostInbound(tx, {
+          companyId: user.companyId,
+          productId: created.id,
+          quantity: new Prisma.Decimal(data.stockQuantity),
+          unitCost: new Prisma.Decimal(data.purchasePrice),
+          sourceType: "OPENING",
+          sourceId: created.id,
+        });
       }
 
       await syncProductUnits(tx, user.companyId, created.id, unitCheck.rows);
@@ -537,6 +559,7 @@ export async function adjustStockAction(
       movementType: formData.get("movementType"),
       quantity: formData.get("quantity"),
       unitId: formData.get("unitId"),
+      unitCost: formData.get("unitCost"),
       reason: formData.get("reason"),
     });
 
@@ -649,7 +672,7 @@ export async function adjustStockAction(
             }),
       });
 
-      await tx.stockMovement.create({
+      const movement = await tx.stockMovement.create({
         data: {
           companyId: user.companyId,
           productId: product.id,
@@ -662,7 +685,40 @@ export async function adjustStockAction(
           warehouseId: warehouse.id,
           createdById: user.id,
         },
+        select: { id: true },
       });
+
+      // Cost integration: positive deltas need an explicit unit cost under
+      // FIFO/WEIGHTED_AVERAGE (never silently defaulted); negative deltas
+      // consume cost records. LAST_COST remains a no-op.
+      const stockDelta = balance.newQuantity.sub(balance.previousQuantity);
+      const method = await getCostingMethod(tx, user.companyId);
+      if (method !== "LAST_COST" && !stockDelta.eq(0)) {
+        if (stockDelta.gt(0)) {
+          if (data.unitCost === undefined) {
+            throw new ActionError(
+              "Harga pokok satuan wajib diisi untuk penambahan stok saat metode costing FIFO/Rata-rata aktif.",
+              "VALIDATION",
+            );
+          }
+          await recordCostInbound(tx, {
+            companyId: user.companyId,
+            productId: product.id,
+            quantity: stockDelta,
+            unitCost: new Prisma.Decimal(data.unitCost),
+            sourceType: "STOCK_IN",
+            sourceId: movement.id,
+          });
+        } else {
+          await consumeCostOutbound(tx, {
+            companyId: user.companyId,
+            productId: product.id,
+            quantity: stockDelta.neg(),
+            referenceType: "MANUAL",
+            referenceId: movement.id,
+          });
+        }
+      }
 
       return {
         name: product.name,

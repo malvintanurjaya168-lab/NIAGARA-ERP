@@ -3,6 +3,10 @@ import { Prisma } from "@/generated/prisma/client";
 import { checkoutAction, voidSaleAction } from "@/lib/actions/sales";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
+  costBalanceRows,
+  costConsumptionRows,
+  costLayerRows,
+  fakeInventoryPrisma,
   makeProduct,
   makeProductStock,
   makeProductUnit,
@@ -13,6 +17,10 @@ import {
   saleRows,
   stockMovementRows,
   warehouseRows,
+} from "@/test-utils/fake-inventory";
+import type {
+  FakeCostBalanceRow,
+  FakeCostLayerRow,
 } from "@/test-utils/fake-inventory";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -292,5 +300,296 @@ describe("voidSaleAction", () => {
     const result = await voidSaleAction(undefined, voidFd());
     expect(result.ok).toBe(false);
     expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("4");
+  });
+});
+
+
+describe("checkout costing", () => {
+  const dec = (v: string | number) => new Prisma.Decimal(v);
+
+  function activate(method: "FIFO" | "WEIGHTED_AVERAGE") {
+    return fakeInventoryPrisma.company.updateMany({
+      where: { costingActivatedAt: null },
+      data: { costingMethod: method, costingActivatedAt: new Date() },
+    });
+  }
+
+  function fifoLayers(): FakeCostLayerRow[] {
+    return [
+      {
+        id: "cl-old",
+        companyId: "co-a",
+        productId: PROD,
+        sourceType: "OPENING",
+        sourceId: "init",
+        quantityIn: dec(6),
+        quantityRemaining: dec(6),
+        unitCost: dec(1000),
+        receivedAt: new Date("2026-01-01T00:00:00Z"),
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+      },
+      {
+        id: "cl-new",
+        companyId: "co-a",
+        productId: PROD,
+        sourceType: "PURCHASE_RECEIPT",
+        sourceId: "r1",
+        quantityIn: dec(4),
+        quantityRemaining: dec(4),
+        unitCost: dec(2000),
+        receivedAt: new Date("2026-02-01T00:00:00Z"),
+        createdAt: new Date("2026-02-01T00:00:00Z"),
+      },
+    ];
+  }
+
+  it("records exact costAmount consuming the oldest FIFO layer", async () => {
+    await activate("FIFO");
+    costLayerRows.push(...fifoLayers());
+
+    const result = await checkoutAction(checkoutFd());
+    expect(result.ok).toBe(true);
+
+    // 2 base units @ 1000 from the oldest layer.
+    const item = saleRows[0].items[0] as { costAmount?: Prisma.Decimal };
+    expect(item.costAmount?.toString()).toBe("2000");
+    expect(
+      costLayerRows.find((l) => l.id === "cl-old")?.quantityRemaining.toString(),
+    ).toBe("4");
+    expect(
+      costLayerRows.find((l) => l.id === "cl-new")?.quantityRemaining.toString(),
+    ).toBe("4");
+    expect(costConsumptionRows).toHaveLength(1);
+    expect(costConsumptionRows[0].saleItemId).toBe(saleRows[0].items[0].id);
+  });
+
+  it("spans multiple FIFO layers for one sale line", async () => {
+    await activate("FIFO");
+    costLayerRows.push(...fifoLayers());
+    // Sale draws from a single warehouse — give the default one enough stock.
+    productStockRows.find((r) => r.id === "ps-1")!.quantity = dec(10);
+
+    const result = await checkoutAction(
+      checkoutFd({
+        items: JSON.stringify([{ productId: PROD, quantity: 8 }]),
+      }),
+    );
+    expect(result.ok).toBe(true);
+
+    // 6x1000 + 2x2000 = 10000
+    const item = saleRows[0].items[0] as { costAmount?: Prisma.Decimal };
+    expect(item.costAmount?.toString()).toBe("10000");
+    expect(costConsumptionRows).toHaveLength(2);
+    expect(
+      costLayerRows.find((l) => l.id === "cl-old")?.quantityRemaining.toString(),
+    ).toBe("0");
+    expect(
+      costLayerRows.find((l) => l.id === "cl-new")?.quantityRemaining.toString(),
+    ).toBe("2");
+  });
+
+  it("blocks checkout when FIFO layers cannot cover stock", async () => {
+    await activate("FIFO");
+    // Only 5 units of cost layers vs 10 units of physical stock.
+    costLayerRows.push({
+      ...fifoLayers()[0],
+      quantityIn: dec(5),
+      quantityRemaining: dec(5),
+    });
+    // Physical stock is sufficient; the cost layers are not.
+    productStockRows.find((r) => r.id === "ps-1")!.quantity = dec(10);
+
+    const result = await checkoutAction(
+      checkoutFd({
+        items: JSON.stringify([{ productId: PROD, quantity: 8 }]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(saleRows).toHaveLength(0);
+  });
+
+  it("computes costAmount at the weighted average under WEIGHTED_AVERAGE", async () => {
+    await activate("WEIGHTED_AVERAGE");
+    costBalanceRows.push({
+      companyId: "co-a",
+      productId: PROD,
+      averageUnitCost: dec(1500),
+      totalQuantity: dec(10),
+      totalValue: dec(15000),
+      updatedAt: new Date(),
+    } satisfies FakeCostBalanceRow);
+
+    const result = await checkoutAction(checkoutFd());
+    expect(result.ok).toBe(true);
+
+    // 2 x 1500 = 3000
+    const item = saleRows[0].items[0] as { costAmount?: Prisma.Decimal };
+    expect(item.costAmount?.toString()).toBe("3000");
+    const balance = costBalanceRows[0];
+    expect(balance.totalQuantity.toString()).toBe("8");
+    expect(balance.totalValue.toString()).toBe("12000");
+    expect(balance.averageUnitCost.toString()).toBe("1500");
+    expect(costConsumptionRows).toHaveLength(0);
+  });
+});
+
+describe("voidSaleAction costing", () => {
+  const dec = (v: string | number) => new Prisma.Decimal(v);
+
+  function activate(method: "FIFO" | "WEIGHTED_AVERAGE") {
+    return fakeInventoryPrisma.company.updateMany({
+      where: { costingActivatedAt: null },
+      data: { costingMethod: method, costingActivatedAt: new Date() },
+    });
+  }
+
+  const SALE_ITEM_ID = "88888888-8888-4888-8888-888888888888";
+
+  function seedCostedSale() {
+    saleRows.push({
+      id: SALE_ID,
+      companyId: "co-a",
+      transactionNumber: "TRX-001",
+      cashierId: CASHIER.id,
+      paymentMethod: "CASH",
+      status: "COMPLETED",
+      totalAmount: new Prisma.Decimal(3000),
+      clientRequestId: CLIENT_REQUEST_ID,
+      warehouseId: WH,
+      voidedAt: null,
+      voidedById: null,
+      voidReason: null,
+      items: [
+        {
+          id: SALE_ITEM_ID,
+          productId: PROD,
+          quantity: new Prisma.Decimal(2),
+          baseQuantity: new Prisma.Decimal(2),
+          conversionFactorSnapshot: new Prisma.Decimal(1),
+          unitSnapshot: "pcs",
+          purchaseCostSnapshot: new Prisma.Decimal(1000),
+          costAmount: new Prisma.Decimal(2000),
+        },
+      ],
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+    } as never);
+  }
+
+  it("restores exact FIFO layers via reversal records on void", async () => {
+    await activate("FIFO");
+    costLayerRows.push({
+      id: "cl-1",
+      companyId: "co-a",
+      productId: PROD,
+      sourceType: "OPENING",
+      sourceId: "init",
+      quantityIn: dec(10),
+      quantityRemaining: dec(8), // 2 already consumed by the sale
+      unitCost: dec(1000),
+      receivedAt: new Date("2026-01-01T00:00:00Z"),
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    costConsumptionRows.push({
+      id: "cc-1",
+      companyId: "co-a",
+      productId: PROD,
+      layerId: "cl-1",
+      saleId: SALE_ID,
+      saleItemId: SALE_ITEM_ID,
+      referenceType: "SALE",
+      referenceId: SALE_ID,
+      quantity: dec(2),
+      unitCost: dec(1000),
+      costAmount: dec(2000),
+      reversesConsumptionId: null,
+      createdAt: new Date(),
+    });
+    seedCostedSale();
+
+    const result = await voidSaleAction(
+      undefined,
+      fd({ saleId: SALE_ID, reason: "Salah input" }),
+    );
+    expect(result.ok).toBe(true);
+
+    expect(
+      costLayerRows.find((l) => l.id === "cl-1")?.quantityRemaining.toString(),
+    ).toBe("10");
+    const reversal = costConsumptionRows.find((c) => c.reversesConsumptionId);
+    expect(reversal?.reversesConsumptionId).toBe("cc-1");
+    // Reversal retains the original sale linkage exactly.
+    expect(reversal?.saleId).toBe(SALE_ID);
+    expect(reversal?.saleItemId).toBe(SALE_ITEM_ID);
+    // Original consumption preserved.
+    expect(costConsumptionRows.find((c) => c.id === "cc-1")).toBeDefined();
+  });
+
+  it("restores quantity and value into the weighted average on void", async () => {
+    await activate("WEIGHTED_AVERAGE");
+    costBalanceRows.push({
+      companyId: "co-a",
+      productId: PROD,
+      averageUnitCost: dec(1500),
+      totalQuantity: dec(8),
+      totalValue: dec(12000),
+      updatedAt: new Date(),
+    });
+    seedCostedSale();
+
+    const result = await voidSaleAction(
+      undefined,
+      fd({ saleId: SALE_ID, reason: "Salah input" }),
+    );
+    expect(result.ok).toBe(true);
+
+    const balance = costBalanceRows[0];
+    expect(balance.totalQuantity.toString()).toBe("10");
+    // Restored at recorded costAmount 2000 -> (12000+2000)/10 = 1400
+    expect(balance.totalValue.toString()).toBe("14000");
+    expect(balance.averageUnitCost.toString()).toBe("1400");
+  });
+
+  it("creates a SALE_VOID_RETURN layer for legacy sales under FIFO", async () => {
+    await activate("FIFO");
+    // Legacy sale: no costAmount, no consumption records.
+    saleRows.push({
+      id: SALE_ID,
+      companyId: "co-a",
+      transactionNumber: "TRX-LEGACY",
+      cashierId: CASHIER.id,
+      paymentMethod: "CASH",
+      status: "COMPLETED",
+      totalAmount: new Prisma.Decimal(3000),
+      clientRequestId: CLIENT_REQUEST_ID,
+      warehouseId: WH,
+      voidedAt: null,
+      voidedById: null,
+      voidReason: null,
+      items: [
+        {
+          id: SALE_ITEM_ID,
+          productId: PROD,
+          quantity: new Prisma.Decimal(2),
+          baseQuantity: new Prisma.Decimal(2),
+          conversionFactorSnapshot: new Prisma.Decimal(1),
+          unitSnapshot: "pcs",
+          purchaseCostSnapshot: new Prisma.Decimal(1500),
+          costAmount: null,
+        },
+      ],
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+    } as never);
+
+    const result = await voidSaleAction(
+      undefined,
+      fd({ saleId: SALE_ID, reason: "Salah input" }),
+    );
+    expect(result.ok).toBe(true);
+
+    const returnLayer = costLayerRows.find(
+      (l) => l.sourceType === "SALE_VOID_RETURN",
+    );
+    expect(returnLayer?.quantityRemaining.toString()).toBe("2");
+    expect(returnLayer?.unitCost.toString()).toBe("1500");
   });
 });

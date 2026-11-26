@@ -51,9 +51,14 @@ export interface ProductFormValues {
 interface ProductFormProps {
   categories: CategoryOption[];
   product?: ProductFormValues;
+  costingMethod?: string;
 }
 
-export function ProductForm({ categories, product }: ProductFormProps) {
+export function ProductForm({
+  categories,
+  product,
+  costingMethod = "LAST_COST",
+}: ProductFormProps) {
   const isEdit = Boolean(product);
   const router = useRouter();
   const [state, formAction] = useActionState<ActionResult | undefined, FormData>(
@@ -253,6 +258,12 @@ export function ProductForm({ categories, product }: ProductFormProps) {
             />
           </div>
           <FieldError messages={errors?.purchasePrice} />
+          {costingMethod !== "LAST_COST" ? (
+            <p className="text-[10.5px] text-muted-foreground">
+              Referensi harga beli terakhir — bukan dasar perhitungan costing{" "}
+              {costingMethod === "FIFO" ? "FIFO" : "Rata-rata"}.
+            </p>
+          ) : null}
         </div>
 
         <div className="space-y-1.5">

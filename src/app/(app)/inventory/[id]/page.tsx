@@ -54,7 +54,14 @@ export default async function ProductDetailPage({
     product.sellingPrice > 0
       ? ((product.sellingPrice - product.purchasePrice) / product.sellingPrice) * 100
       : 0;
-  const stockValue = product.stockQuantity * product.purchasePrice;
+  const stockValue =
+    product.costValue ?? product.stockQuantity * product.purchasePrice;
+  const costingLabel =
+    product.costingMethod === "FIFO"
+      ? "FIFO"
+      : product.costingMethod === "WEIGHTED_AVERAGE"
+        ? "Rata-rata"
+        : "Harga Terakhir";
 
   return (
     <div>
@@ -87,6 +94,7 @@ export default async function ProductDetailPage({
                   stock={product.stockQuantity}
                   warehouses={warehouseStocks}
                   units={product.units.filter((entry) => entry.isActive)}
+                  costingMethod={product.costingMethod}
                 />
               </>
             ) : null}
@@ -148,10 +156,20 @@ export default async function ProductDetailPage({
               ))}
             <InfoRow label="Harga Beli (HPP)">
               {formatIDR(product.purchasePrice)}
+              {product.costingMethod !== "LAST_COST" ? (
+                <span className="ml-1 text-[10px] text-muted-foreground">
+                  (referensi)
+                </span>
+              ) : null}
             </InfoRow>
             <InfoRow label="Harga Jual">{formatIDR(product.sellingPrice)}</InfoRow>
             <InfoRow label="Margin Kotor">{formatPercent(margin)}</InfoRow>
-            <InfoRow label="Nilai Stok">{formatIDR(stockValue)}</InfoRow>
+            <InfoRow label="Nilai Stok">
+              {formatIDR(stockValue)}
+              <span className="ml-1 text-[10px] text-muted-foreground">
+                ({costingLabel})
+              </span>
+            </InfoRow>
             <InfoRow label="Stok Minimum">
               {formatQuantity(product.minimumStock, product.unit)}
             </InfoRow>

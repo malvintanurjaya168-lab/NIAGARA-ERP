@@ -9,6 +9,7 @@ import { ActionError, type ActionResult } from "@/lib/errors";
 import { formatQuantity } from "@/lib/format";
 import { todayKey } from "@/lib/periods";
 import { applyStockDelta } from "@/lib/stock";
+import { consumeCostOutbound, restoreSaleCost } from "@/lib/costing";
 import {
   effectiveSellingPrice,
   resolveUnit,
@@ -308,8 +309,39 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
                 })),
               },
             },
-            select: { id: true, transactionNumber: true },
+            select: {
+              id: true,
+              transactionNumber: true,
+              items: { select: { id: true, productId: true, unitSnapshot: true } },
+            },
           });
+
+          const saleItemByLine = new Map(
+            sale.items.map((item) => [
+              `${item.productId}|${item.unitSnapshot}`,
+              item.id,
+            ]),
+          );
+          for (const snapshot of snapshots) {
+            const saleItemId = saleItemByLine.get(
+              `${snapshot.product.id}|${snapshot.unit.label}`,
+            );
+            const costAmount = await consumeCostOutbound(tx, {
+              companyId: user.companyId,
+              productId: snapshot.product.id,
+              quantity: snapshot.baseQuantity,
+              referenceType: "SALE",
+              referenceId: sale.id,
+              saleId: sale.id,
+              saleItemId,
+            });
+            if (costAmount !== null && saleItemId) {
+              await tx.saleItem.update({
+                where: { id: saleItemId },
+                data: { costAmount },
+              });
+            }
+          }
 
           for (const snapshot of snapshots) {
             await tx.stockMovement.create({
@@ -434,7 +466,13 @@ export async function voidSaleAction(
         status: true,
         warehouseId: true,
         items: {
-          select: { productId: true, baseQuantity: true },
+          select: {
+            id: true,
+            productId: true,
+            baseQuantity: true,
+            purchaseCostSnapshot: true,
+            costAmount: true,
+          },
         },
       },
     });
@@ -514,6 +552,12 @@ export async function voidSaleAction(
           },
         });
       }
+
+      await restoreSaleCost(tx, {
+        companyId: user.companyId,
+        saleId: sale.id,
+        items: sale.items,
+      });
     });
 
     revalidatePath("/sales");

@@ -7,6 +7,7 @@ import {
   jakartaDayStart,
   todayKey,
 } from "@/lib/periods";
+import { effectiveItemCOGS } from "@/lib/costing";
 
 const ZERO = new Prisma.Decimal(0);
 
@@ -123,6 +124,7 @@ export async function getDashboardData(companyId: string): Promise<DashboardData
         quantity: true,
         baseQuantity: true,
         purchaseCostSnapshot: true,
+        costAmount: true,
       },
     }),
     prisma.sale.findMany({
@@ -178,9 +180,7 @@ export async function getDashboardData(companyId: string): Promise<DashboardData
 
   let cogs = ZERO;
   for (const item of cogsItems) {
-    cogs = cogs.add(
-      decimal(item.purchaseCostSnapshot).mul(decimal(item.baseQuantity)),
-    );
+    cogs = cogs.add(effectiveItemCOGS(item));
   }
 
   const grossProfit = totalRevenue.sub(cogs);
