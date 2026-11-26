@@ -32,6 +32,9 @@ CREATE TYPE "AccountType" AS ENUM ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'E
 -- CreateEnum
 CREATE TYPE "TransferStatus" AS ENUM ('DRAFT', 'COMPLETED', 'CANCELLED');
 
+
+CREATE TYPE "PartnerType" AS ENUM ('CUSTOMER', 'SUPPLIER', 'BOTH');
+
 -- CreateTable
 CREATE TABLE "companies" (
     "id" UUID NOT NULL,
@@ -230,6 +233,24 @@ CREATE TABLE "stock_transfer_items" (
     CONSTRAINT "stock_transfer_items_quantity_positive" CHECK ("quantity" > 0)
 );
 
+-- CreateTable
+CREATE TABLE "business_partners" (
+    "id" UUID NOT NULL,
+    "company_id" UUID NOT NULL,
+    "name" TEXT NOT NULL,
+    "code" TEXT,
+    "partner_type" "PartnerType" NOT NULL,
+    "phone" TEXT,
+    "email" TEXT,
+    "address" TEXT,
+    "notes" TEXT,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "business_partners_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "users_email_key" ON "users"("email");
 
@@ -352,6 +373,21 @@ CREATE INDEX "stock_transfer_items_company_id_product_id_idx" ON "stock_transfer
 
 -- CreateIndex
 CREATE UNIQUE INDEX "stock_transfer_items_transfer_id_product_id_key" ON "stock_transfer_items"("transfer_id", "product_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "business_partners_company_id_id_key" ON "business_partners"("company_id", "id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "business_partners_company_id_code_key" ON "business_partners"("company_id", "code");
+
+-- CreateIndex
+CREATE INDEX "business_partners_company_id_partner_type_idx" ON "business_partners"("company_id", "partner_type");
+
+-- CreateIndex
+CREATE INDEX "business_partners_company_id_is_active_idx" ON "business_partners"("company_id", "is_active");
+
+-- AddForeignKey
+ALTER TABLE "business_partners" ADD CONSTRAINT "business_partners_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "users" ADD CONSTRAINT "users_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

@@ -493,6 +493,43 @@ lain tidak disentuh.
 - Catatan jumlah produk: 47 total = 46 aktif + 1 nonaktif; katalog POS
   memang sengaja mengecualikan produk nonaktif — bukan bug.
 
+## 9.9 Customer & Supplier Management (Phase 4, langkah 4A)
+
+- Model terpadu `BusinessPartner` + enum `PartnerType`
+  (`CUSTOMER`/`SUPPLIER`/`BOTH`) di `prisma/schema.prisma` — satu entitas
+  mitra untuk pelanggan dan pemasok, dengan FK tenant `company_id` dan
+  pola isolasi yang sama seperti modul lain. Kolom `code` opsional;
+  unique index `(company_id, code)` mengizinkan banyak NULL (PostgreSQL
+  memperlakukan NULL sebagai distinct). Index pada `(company_id,
+  partner_type)` dan `(company_id, is_active)`. Mitra tidak pernah
+  dihapus — hanya dinonaktifkan.
+- Migrasi additive `20261126000000_add_business_partners` (file dibuat,
+  **belum diterapkan** ke Supabase — menunggu persetujuan): hanya membuat
+  enum `PartnerType` dan tabel `business_partners` beserta index/FK;
+  tidak mengubah tabel atau data existing.
+- Izin baru `partners.view` / `partners.manage`: OWNER & MANAGER penuh,
+  FINANCE lihat saja, INVENTORY_STAFF & CASHIER tanpa akses.
+- `src/lib/queries/partners.ts`: daftar dengan filter jenis
+  (pelanggan/pemasok — `BOTH` muncul di keduanya), status, dan pencarian
+  nama/kode/telepon/email; statistik (total/pelanggan/pemasok/nonaktif);
+  detail per ID — semuanya ter-scope `companyId` sesi.
+- `src/lib/actions/partners.ts`: `createPartnerAction`,
+  `updatePartnerAction`, `activatePartnerAction`,
+  `deactivatePartnerAction` dengan validasi Zod, `requireActionUser
+  ("partners.manage")`, penolakan kode duplikat per perusahaan, dan
+  `ActionResult`/`fieldErrors` standar.
+- UI `/partners` "Mitra Usaha": kartu metrik, filter jenis/status/
+  pencarian, tabel dengan badge jenis & status, dialog form buat/ubah
+  (jenis mitra, telepon, email, alamat, catatan), dialog detail, dan
+  konfirmasi nonaktifkan; nav "Mitra Usaha" ditambahkan.
+- Tes: 146 Vitest lulus (tambahan uji izin, isolasi tenant, CRUD, duplikat
+  kode, kode opsional, validasi tipe/email, BOTH, filter/pencarian,
+  aktivasi/nonaktivasi); `prisma validate`, `tsc --noEmit`, `lint`, dan
+  `npm run build` hijau — route `/partners` terbentuk.
+- Di luar scope (sesuai rencana): `Sale.customerId`, pemilihan pelanggan
+  di POS, purchase order/receipt, histori transaksi mitra, AR/AP, jurnal
+  akuntansi otomatis.
+
 ## 10. Batasan dan tindak lanjut
 
 Belum diverifikasi karena tidak ada database aktif:

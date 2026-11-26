@@ -95,6 +95,14 @@ Last updated: 26 November 2026
   only): Serializable transaction with row locks, guarded updates
   (4/1/4 rows), post-checks passed; invariant restored to 0 mismatches,
   global counts unchanged (219 sales, 610 movements, 47 stocks).
+- [x] Customer & supplier management (Step 4A): unified
+  `BusinessPartner`/`PartnerType` schema + additive migration file
+  (not yet applied), `partners.view`/`partners.manage` RBAC,
+  `src/lib/queries/partners.ts` + `src/lib/actions/partners.ts`,
+  `/partners` "Mitra Usaha" UI with filters/detail/activate-deactivate,
+  146 Vitest + tsc/lint/build green.
+- [ ] Apply migration `20261126000000_add_business_partners` to Supabase
+  (requires explicit approval).
 - [ ] Warehouse-scoped stock views/reports.
 
 ## Explicitly out of scope

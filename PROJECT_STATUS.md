@@ -1,6 +1,6 @@
 # PROJECT STATUS — NIAGARA ERP Phase 1
 
-Last updated: 26 November 2026
+Last updated: 26 November 2026 (Step 4A)
 
 ## Overall status
 
@@ -216,8 +216,27 @@ Routes: `/`, `/login`, `/accounts`, `/dashboard`, `/inventory`, `/inventory/[id]
   Utama`; affected-row assertions 4/1/4 and in-transaction post-checks
   all passed. Post-repair: invariant 0 mismatches, 0 negatives, global
   counts unchanged (219 sales, 610 movements, 47 product_stocks).
-- **Pending:** warehouse-scoped stock views/reports, FIFO/weighted-average
-  costing.
+- **Step 4A — customer & supplier management (code done, migration pending
+  approval):**
+  - Unified `BusinessPartner` model + `PartnerType` enum
+    (`CUSTOMER`/`SUPPLIER`/`BOTH`) in `prisma/schema.prisma`; additive
+    migration `20261126000000_add_business_partners` created but **not
+    applied** to Supabase — awaiting explicit approval.
+  - Permissions `partners.view` / `partners.manage` (OWNER, MANAGER:
+    both; FINANCE: view; INVENTORY_STAFF, CASHIER: none).
+  - `src/lib/queries/partners.ts` (list with kind/status/search filters,
+    stats, detail) and `src/lib/actions/partners.ts` (create, update,
+    activate, deactivate) — company-scoped, Zod-validated, duplicate-code
+    rejection, optional code (multiple NULLs allowed).
+  - UI `/partners` "Mitra Usaha": metric cards, kind/status/search
+    filters (BOTH appears in customer and supplier views), table,
+    create/edit form dialog, detail dialog, activate/deactivate with
+    confirmation; nav entry added.
+  - Tests: 146 Vitest pass; `prisma validate`, `tsc`, `lint`, and
+    `npm run build` all pass (`/partners` route generated).
+- **Pending:** apply partner migration to Supabase (on approval), POS
+  customer linkage, supplier purchase history, AR/AP, warehouse-scoped
+  reports, FIFO/weighted-average costing.
 
 ## Blocked / not verified
 

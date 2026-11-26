@@ -62,3 +62,27 @@ describe("warehouse permissions", () => {
     expect(can("CASHIER", "transfers.manage")).toBe(false);
   });
 });
+
+describe("partner permissions", () => {
+  it("OWNER can view and manage partners", () => {
+    expect(can("OWNER", "partners.view")).toBe(true);
+    expect(can("OWNER", "partners.manage")).toBe(true);
+  });
+
+  it("MANAGER can view and manage partners", () => {
+    expect(can("MANAGER", "partners.view")).toBe(true);
+    expect(can("MANAGER", "partners.manage")).toBe(true);
+  });
+
+  it("FINANCE can view but not manage partners", () => {
+    expect(can("FINANCE", "partners.view")).toBe(true);
+    expect(can("FINANCE", "partners.manage")).toBe(false);
+  });
+
+  it("INVENTORY_STAFF and CASHIER have no partner access", () => {
+    expect(can("INVENTORY_STAFF", "partners.view")).toBe(false);
+    expect(can("INVENTORY_STAFF", "partners.manage")).toBe(false);
+    expect(can("CASHIER", "partners.view")).toBe(false);
+    expect(can("CASHIER", "partners.manage")).toBe(false);
+  });
+});

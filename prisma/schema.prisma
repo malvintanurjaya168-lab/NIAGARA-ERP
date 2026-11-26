@@ -57,6 +57,12 @@ enum TransferStatus {
   CANCELLED
 }
 
+enum PartnerType {
+  CUSTOMER
+  SUPPLIER
+  BOTH
+}
+
 enum AccountType {
   ASSET
   LIABILITY
@@ -92,6 +98,7 @@ model Company {
   productStocks      ProductStock[]
   stockTransfers     StockTransfer[]
   stockTransferItems StockTransferItem[]
+  businessPartners   BusinessPartner[]
 
   @@map("companies")
 }
@@ -401,4 +408,35 @@ model StockTransferItem {
   @@unique([transferId, productId])
   @@index([companyId, productId])
   @@map("stock_transfer_items")
+}
+
+// ---------------------------------------------------------------------------
+// Business partner (customer / supplier / both)
+// ---------------------------------------------------------------------------
+// Unified contact entity for parties the company sells to or buys from.
+// `code` is optional; the unique index permits multiple NULL codes per
+// company (PostgreSQL treats NULLs as distinct). Partners are never
+// hard-deleted — deactivate via isActive to preserve history.
+
+model BusinessPartner {
+  id          String      @id @default(uuid()) @db.Uuid
+  companyId   String      @map("company_id") @db.Uuid
+  name        String
+  code        String?
+  partnerType PartnerType @map("partner_type")
+  phone       String?
+  email       String?
+  address     String?
+  notes       String?
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([companyId, code])
+  @@index([companyId, partnerType])
+  @@index([companyId, isActive])
+  @@map("business_partners")
 }
