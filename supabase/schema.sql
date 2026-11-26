@@ -24,7 +24,7 @@ CREATE TYPE "PaymentMethod" AS ENUM ('CASH', 'BANK_TRANSFER', 'QRIS', 'CARD', 'E
 CREATE TYPE "SaleStatus" AS ENUM ('COMPLETED', 'VOIDED');
 
 -- CreateEnum
-CREATE TYPE "MovementType" AS ENUM ('STOCK_IN', 'STOCK_OUT', 'ADJUSTMENT', 'SALE', 'SALE_VOID', 'TRANSFER_OUT', 'TRANSFER_IN');
+CREATE TYPE "MovementType" AS ENUM ('STOCK_IN', 'STOCK_OUT', 'ADJUSTMENT', 'SALE', 'SALE_VOID', 'TRANSFER_OUT', 'TRANSFER_IN', 'PURCHASE_IN');
 
 -- CreateEnum
 CREATE TYPE "AccountType" AS ENUM ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE');
@@ -34,6 +34,9 @@ CREATE TYPE "TransferStatus" AS ENUM ('DRAFT', 'COMPLETED', 'CANCELLED');
 
 
 CREATE TYPE "PartnerType" AS ENUM ('CUSTOMER', 'SUPPLIER', 'BOTH');
+
+-- CreateEnum
+CREATE TYPE "PurchaseStatus" AS ENUM ('DRAFT', 'ORDERED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED');
 
 -- CreateTable
 CREATE TABLE "companies" (
@@ -271,6 +274,82 @@ CREATE TABLE "product_units" (
     CONSTRAINT "product_units_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "product_units_factor_positive" CHECK ("conversion_factor" > 0),
     CONSTRAINT "product_units_price_nonneg" CHECK ("selling_price_override" IS NULL OR "selling_price_override" >= 0)
+);
+
+-- CreateTable
+CREATE TABLE "purchases" (
+    "id" UUID NOT NULL,
+    "company_id" UUID NOT NULL,
+    "purchase_number" TEXT NOT NULL,
+    "supplier_id" UUID NOT NULL,
+    "warehouse_id" UUID NOT NULL,
+    "status" "PurchaseStatus" NOT NULL DEFAULT 'DRAFT',
+    "note" TEXT,
+    "expected_at" TIMESTAMPTZ(6),
+    "ordered_at" TIMESTAMPTZ(6),
+    "received_at" TIMESTAMPTZ(6),
+    "cancelled_at" TIMESTAMPTZ(6),
+    "created_by_id" UUID NOT NULL,
+    "total_amount" DECIMAL(18,2) NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "purchases_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "purchase_items" (
+    "id" UUID NOT NULL,
+    "company_id" UUID NOT NULL,
+    "purchase_id" UUID NOT NULL,
+    "product_id" UUID NOT NULL,
+    "entered_quantity" DECIMAL(18,3) NOT NULL,
+    "unit_snapshot" TEXT NOT NULL,
+    "conversion_factor_snapshot" DECIMAL(18,6) NOT NULL,
+    "base_quantity" DECIMAL(18,3) NOT NULL,
+    "purchase_price" DECIMAL(18,2) NOT NULL,
+    "base_unit_price" DECIMAL(18,2) NOT NULL,
+    "line_total" DECIMAL(18,2) NOT NULL,
+    "received_base_quantity" DECIMAL(18,3) NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "purchase_items_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "purchase_items_factor_positive" CHECK ("conversion_factor_snapshot" > 0),
+    CONSTRAINT "purchase_items_price_nonneg" CHECK ("purchase_price" >= 0),
+    CONSTRAINT "purchase_items_base_price_nonneg" CHECK ("base_unit_price" >= 0),
+    CONSTRAINT "purchase_items_received_nonneg" CHECK ("received_base_quantity" >= 0)
+);
+
+-- CreateTable
+CREATE TABLE "purchase_receipts" (
+    "id" UUID NOT NULL,
+    "company_id" UUID NOT NULL,
+    "purchase_id" UUID NOT NULL,
+    "receipt_number" TEXT NOT NULL,
+    "received_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "received_by_id" UUID NOT NULL,
+    "note" TEXT,
+    "client_request_id" TEXT,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "purchase_receipts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "purchase_receipt_items" (
+    "id" UUID NOT NULL,
+    "company_id" UUID NOT NULL,
+    "receipt_id" UUID NOT NULL,
+    "purchase_item_id" UUID NOT NULL,
+    "entered_quantity" DECIMAL(18,3) NOT NULL,
+    "unit_snapshot" TEXT NOT NULL,
+    "conversion_factor_snapshot" DECIMAL(18,6) NOT NULL,
+    "base_quantity" DECIMAL(18,3) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "purchase_receipt_items_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "purchase_receipt_items_factor_positive" CHECK ("conversion_factor_snapshot" > 0)
 );
 
 -- CreateIndex
@@ -515,3 +594,84 @@ ALTER TABLE "stock_transfer_items" ADD CONSTRAINT "stock_transfer_items_company_
 
 -- AddForeignKey
 ALTER TABLE "stock_transfer_items" ADD CONSTRAINT "stock_transfer_items_company_id_product_id_fkey" FOREIGN KEY ("company_id", "product_id") REFERENCES "products"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchases_company_id_id_key" ON "purchases"("company_id", "id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchases_company_id_purchase_number_key" ON "purchases"("company_id", "purchase_number");
+
+-- CreateIndex
+CREATE INDEX "purchases_company_id_status_idx" ON "purchases"("company_id", "status");
+
+-- CreateIndex
+CREATE INDEX "purchases_company_id_supplier_id_idx" ON "purchases"("company_id", "supplier_id");
+
+-- CreateIndex
+CREATE INDEX "purchases_company_id_created_at_idx" ON "purchases"("company_id", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchase_items_company_id_id_key" ON "purchase_items"("company_id", "id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchase_items_purchase_id_product_id_key" ON "purchase_items"("purchase_id", "product_id");
+
+-- CreateIndex
+CREATE INDEX "purchase_items_company_id_product_id_idx" ON "purchase_items"("company_id", "product_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchase_receipts_company_id_id_key" ON "purchase_receipts"("company_id", "id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchase_receipts_company_id_receipt_number_key" ON "purchase_receipts"("company_id", "receipt_number");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchase_receipts_company_id_client_request_id_key" ON "purchase_receipts"("company_id", "client_request_id");
+
+-- CreateIndex
+CREATE INDEX "purchase_receipts_company_id_purchase_id_idx" ON "purchase_receipts"("company_id", "purchase_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "purchase_receipt_items_receipt_id_purchase_item_id_key" ON "purchase_receipt_items"("receipt_id", "purchase_item_id");
+
+-- CreateIndex
+CREATE INDEX "purchase_receipt_items_company_id_purchase_item_id_idx" ON "purchase_receipt_items"("company_id", "purchase_item_id");
+
+-- AddForeignKey
+ALTER TABLE "purchases" ADD CONSTRAINT "purchases_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchases" ADD CONSTRAINT "purchases_company_id_supplier_id_fkey" FOREIGN KEY ("company_id", "supplier_id") REFERENCES "business_partners"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchases" ADD CONSTRAINT "purchases_company_id_warehouse_id_fkey" FOREIGN KEY ("company_id", "warehouse_id") REFERENCES "warehouses"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchases" ADD CONSTRAINT "purchases_created_by_id_fkey" FOREIGN KEY ("created_by_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_items" ADD CONSTRAINT "purchase_items_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_items" ADD CONSTRAINT "purchase_items_company_id_purchase_id_fkey" FOREIGN KEY ("company_id", "purchase_id") REFERENCES "purchases"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_items" ADD CONSTRAINT "purchase_items_company_id_product_id_fkey" FOREIGN KEY ("company_id", "product_id") REFERENCES "products"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_receipts" ADD CONSTRAINT "purchase_receipts_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_receipts" ADD CONSTRAINT "purchase_receipts_company_id_purchase_id_fkey" FOREIGN KEY ("company_id", "purchase_id") REFERENCES "purchases"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_receipts" ADD CONSTRAINT "purchase_receipts_received_by_id_fkey" FOREIGN KEY ("received_by_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_receipt_items" ADD CONSTRAINT "purchase_receipt_items_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_receipt_items" ADD CONSTRAINT "purchase_receipt_items_company_id_receipt_id_fkey" FOREIGN KEY ("company_id", "receipt_id") REFERENCES "purchase_receipts"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "purchase_receipt_items" ADD CONSTRAINT "purchase_receipt_items_company_id_purchase_item_id_fkey" FOREIGN KEY ("company_id", "purchase_item_id") REFERENCES "purchase_items"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;

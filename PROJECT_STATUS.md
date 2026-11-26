@@ -1,6 +1,6 @@
 # PROJECT STATUS — NIAGARA ERP Phase 1
 
-Last updated: 26 November 2026 (Step 4B)
+Last updated: 26 November 2026 (Step 4C)
 
 ## Overall status
 
@@ -237,8 +237,7 @@ Routes: `/`, `/login`, `/accounts`, `/dashboard`, `/inventory`, `/inventory/[id]
   - Live RBAC smoke test passed for all 5 roles (OWNER/MANAGER manage,
     FINANCE view-only, INVENTORY_STAFF/CASHIER redirected to
     `/unauthorized`); zero DB writes.
-- **Step 4B — tiered units / satuan bertingkat (code done, migration
-  pending approval):**
+- **Step 4B — tiered units / satuan bertingkat (COMPLETE, live):**
   - `ProductUnit` model in `prisma/schema.prisma`: per-product alternate
     units with `conversionFactor` (base units per 1 unit,
     `Decimal(18,6)`, CHECK > 0), optional `sellingPriceOverride`
@@ -279,19 +278,69 @@ Routes: `/`, `/login`, `/accounts`, `/dashboard`, `/inventory`, `/inventory/[id]
     equivalents; sale/transfer detail show entered vs base quantities.
   - RBAC: reuses `inventory.manage` for unit configuration and
     `pos.use`/`transfers.*` for transactions — no new permissions.
-  - Migration `20261126000001_add_tiered_units` created (**not applied**)
-    — additive only: new table, new columns with backfill
-    (`base_quantity = quantity`, `conversion_factor_snapshot = 1`),
-    indexes, FKs, CHECK constraints.
+  - Migration `20261126000001_add_tiered_units` **applied to live
+    Supabase** and verified (all 5 migrations applied; `product_units`
+    empty as expected; `sale_items` backfill verified 535/535;
+    stock invariant 0 mismatches; baselines unchanged).
   - Tests: 174 Vitest pass (28 new covering conversion helpers,
     precision rejection, price rounding, checkout/adjust/transfer unit
     conversion, snapshots, void base-quantity restore, unit CRUD sync,
     base-unit lock); `prisma validate`/`generate`, `tsc`, `lint`, and
-    `npm run build` all pass.
-- **Pending:** apply tiered-units migration to Supabase (on approval),
-  POS customer linkage, supplier purchase history, AR/AP,
-  warehouse-scoped reports, FIFO/weighted-average costing, purchase
-  price per unit (procurement workflow).
+    `npm run build` all pass. Committed `80b94d9` on
+    `feature/tiered-units`.
+- **Step 4C — purchase management & partial receiving (code done,
+  migration pending approval):**
+  - New models: `Purchase` (`PO-YYYYMMDD-NNNN`, supplier →
+    `business_partners`, destination warehouse, `PurchaseStatus`
+    DRAFT/ORDERED/PARTIALLY_RECEIVED/RECEIVED/CANCELLED, informational
+    `total_amount`), `PurchaseItem` (entered qty + unit/factor snapshots,
+    `base_quantity`, `purchase_price` per entered unit,
+    `base_unit_price` per base unit, `line_total`, cumulative
+    `received_base_quantity`, unique product per PO),
+    `PurchaseReceipt` (`RCV-YYYYMMDD-NNNN`, `client_request_id`
+    idempotency), `PurchaseReceiptItem` (snapshot-based receipt lines).
+  - `MovementType` + `PURCHASE_IN`; receiving writes stock via
+    `applyStockDelta` + `PURCHASE_IN` movements
+    (`referenceType: PURCHASE_RECEIPT`) — all balances stay in base
+    units; `SUM(product_stocks) = stock_quantity` preserved.
+  - `src/lib/actions/purchases.ts`: create/update (DRAFT only)/
+    submit/cancel/receive. Receive validates status, active
+    supplier/warehouse/product, converts with the **stored**
+    `conversionFactorSnapshot` (not live `ProductUnit`), caps at
+    remaining quantity, optimistic-locks `receivedBaseQuantity`,
+    creates receipt + receipt items + movements + stock atomically,
+    recomputes status, and applies **last purchase cost per base unit**
+    to `products.purchase_price` (future sale snapshots only;
+    historical `purchase_cost_snapshot` untouched). No FIFO/weighted
+    average/AP/payment.
+  - Partial receiving supported: each receipt is a separate
+    `PurchaseReceipt`; status becomes PARTIALLY_RECEIVED until all items
+    fully received. RECEIVED is immutable; PARTIALLY_RECEIVED/RECEIVED
+    cannot be cancelled.
+  - RBAC: `purchases.view`/`purchases.manage` — OWNER/MANAGER/
+    INVENTORY_STAFF manage, FINANCE view-only, CASHIER none. Supplier
+    picker uses a `purchases.manage`-scoped query returning only active
+    SUPPLIER/BOTH partners (no `partners.view` needed).
+  - UI: `/purchases` list (search/status/supplier/date filters,
+    metrics), `/purchases/new` + `/purchases/[id]/edit` (draft edit)
+    with unit selector, base-qty/price preview, `/purchases/[id]`
+    detail with ordered/received/remaining, receipt history, receive
+    dialog (per-item qty in snapshot unit + base equivalent), submit/
+    cancel actions. Nav "Pembelian" under Operasional.
+  - Tests: 197 Vitest pass (22 new: creation/conversion/prices,
+    supplier/product/unit validation, submit, partial+full receive,
+    over-receipt, DRAFT receive rejection, idempotency,
+    tenant isolation, cancel rules, draft edit, stock invariant);
+    `prisma validate`/`generate`, `tsc`, `lint`, `npm run build` all
+    pass.
+  - Migration `20261127000000_add_purchase_management` created
+    (**not applied**) — additive only: `PurchaseStatus` enum,
+    `PURCHASE_IN` movement value, 4 tables, indexes, composite FKs,
+    CHECK constraints.
+- **Pending:** apply purchase-management migration to Supabase (on
+  approval), POS customer linkage, supplier purchase history, AR/AP,
+  payment tracking, purchase returns, warehouse-scoped reports,
+  FIFO/weighted-average costing.
 
 ## Blocked / not verified
 

@@ -44,9 +44,10 @@ Semua tabel bisnis memiliki `company_id` kecuali `sale_items`; isolasi
 | `Role` | `OWNER`, `MANAGER`, `INVENTORY_STAFF`, `CASHIER`, `FINANCE` |
 | `PaymentMethod` | `CASH`, `BANK_TRANSFER`, `QRIS`, `CARD`, `E_WALLET` |
 | `SaleStatus` | `COMPLETED`, `VOIDED` |
-| `MovementType` | `STOCK_IN`, `STOCK_OUT`, `ADJUSTMENT`, `SALE`, `SALE_VOID`, `TRANSFER_OUT`, `TRANSFER_IN` |
+| `MovementType` | `STOCK_IN`, `STOCK_OUT`, `ADJUSTMENT`, `SALE`, `SALE_VOID`, `TRANSFER_OUT`, `TRANSFER_IN`, `PURCHASE_IN` |
 | `AccountType` | `ASSET`, `LIABILITY`, `EQUITY`, `REVENUE`, `EXPENSE` |
 | `TransferStatus` | `DRAFT`, `COMPLETED`, `CANCELLED` |
+| `PurchaseStatus` | `DRAFT`, `ORDERED`, `PARTIALLY_RECEIVED`, `RECEIVED`, `CANCELLED` |
 
 ## Tabel
 
@@ -311,6 +312,90 @@ Konversi: `base_quantity = entered_quantity × conversion_factor`. Hasil
 harus tepat dalam 3 desimal — input yang melampaui presisi ditolak, tidak
 pernah dibulatkan.
 
+### `purchases`
+
+Header pesanan pembelian dari pemasok. `purchase_number` berformat
+`PO-YYYYMMDD-NNNN` unik per tenant. `total_amount` hanya nilai informasi
+pesanan — belum ada pelacakan pembayaran/AP.
+
+| Kolom | Tipe | Null | Default | Keterangan |
+| --- | --- | --- | --- | --- |
+| `id` | `uuid` | tidak | — | Primary key. |
+| `company_id` | `uuid` | tidak | — | FK → `companies.id`, `RESTRICT`. |
+| `purchase_number` | `text` | tidak | — | Unik per `(company_id, purchase_number)`. |
+| `supplier_id` | `uuid` | tidak | — | FK komposit → `business_partners(company_id, id)`, `RESTRICT`. |
+| `warehouse_id` | `uuid` | tidak | — | FK komposit → `warehouses(company_id, id)`, `RESTRICT`. Gudang tujuan penerimaan. |
+| `status` | `PurchaseStatus` | tidak | `DRAFT` | `DRAFT → ORDERED → PARTIALLY_RECEIVED → RECEIVED`; `CANCELLED` hanya sebelum ada penerimaan. |
+| `note` | `text` | ya | — | Catatan pesanan. |
+| `expected_at` | `timestamptz(6)` | ya | — | Perkiraan tanggal tiba. |
+| `ordered_at` | `timestamptz(6)` | ya | — | Waktu pesanan dikirim. |
+| `received_at` | `timestamptz(6)` | ya | — | Waktu diterima penuh. |
+| `cancelled_at` | `timestamptz(6)` | ya | — | Waktu dibatalkan. |
+| `created_by_id` | `uuid` | tidak | — | FK → `users.id`, `RESTRICT`. |
+| `total_amount` | `decimal(18,2)` | tidak | `0` | Total nilai pesanan. |
+| `created_at` / `updated_at` | `timestamptz(6)` | tidak | — | Audit. |
+
+### `purchase_items`
+
+Baris pesanan. `entered_quantity`/`unit_snapshot`/`conversion_factor_snapshot`
+menyimpan satuan yang dipilih pembeli; `base_quantity` adalah jumlah
+ternormalisasi ke satuan dasar untuk semua perhitungan stok.
+`purchase_price` per satuan yang dipilih; `base_unit_price` per satuan dasar
+(dibulatkan HALF_UP 2 desimal). `received_base_quantity` kumulatif jumlah
+yang sudah diterima dalam satuan dasar.
+
+| Kolom | Tipe | Null | Default | Keterangan |
+| --- | --- | --- | --- | --- |
+| `id` | `uuid` | tidak | — | Primary key. |
+| `company_id` | `uuid` | tidak | — | FK → `companies.id`, `RESTRICT`. |
+| `purchase_id` | `uuid` | tidak | — | FK komposit → `purchases(company_id, id)`, `RESTRICT`. |
+| `product_id` | `uuid` | tidak | — | FK komposit → `products(company_id, id)`, `RESTRICT`. Unik per pesanan. |
+| `entered_quantity` | `decimal(18,3)` | tidak | — | Jumlah dalam `unit_snapshot`. |
+| `unit_snapshot` | `text` | tidak | — | Label satuan saat pemesanan. |
+| `conversion_factor_snapshot` | `decimal(18,6)` | tidak | — | Faktor konversi saat pemesanan; `CHECK (> 0)`. |
+| `base_quantity` | `decimal(18,3)` | tidak | — | `entered_quantity × factor`; dasar stok. |
+| `purchase_price` | `decimal(18,2)` | tidak | — | Harga beli per satuan terpilih; `CHECK (>= 0)`. |
+| `base_unit_price` | `decimal(18,2)` | tidak | — | Harga per satuan dasar; `CHECK (>= 0)`. |
+| `line_total` | `decimal(18,2)` | tidak | — | `entered_quantity × purchase_price`. |
+| `received_base_quantity` | `decimal(18,3)` | tidak | `0` | Terima kumulatif (satuan dasar); `CHECK (>= 0)`. |
+| `created_at` / `updated_at` | `timestamptz(6)` | tidak | — | Audit. |
+
+### `purchase_receipts`
+
+Header satu kali penerimaan (bisa parsial). `receipt_number` berformat
+`RCV-YYYYMMDD-NNNN` unik per tenant. `client_request_id` memberi
+idempotensi — pengiriman ulang dengan ID sama tidak menggandakan stok.
+
+| Kolom | Tipe | Null | Default | Keterangan |
+| --- | --- | --- | --- | --- |
+| `id` | `uuid` | tidak | — | Primary key. |
+| `company_id` | `uuid` | tidak | — | FK → `companies.id`, `RESTRICT`. |
+| `purchase_id` | `uuid` | tidak | — | FK komposit → `purchases(company_id, id)`, `RESTRICT`. |
+| `receipt_number` | `text` | tidak | — | Unik per `(company_id, receipt_number)`. |
+| `received_at` | `timestamptz(6)` | tidak | `now()` | Waktu penerimaan. |
+| `received_by_id` | `uuid` | tidak | — | FK → `users.id`, `RESTRICT`. |
+| `note` | `text` | ya | — | Catatan penerimaan. |
+| `client_request_id` | `text` | ya | — | Unik per `(company_id, client_request_id)`; idempotency key. |
+| `created_at` | `timestamptz(6)` | tidak | `now()` | Audit. |
+
+### `purchase_receipt_items`
+
+Baris penerimaan per item pesanan. Snapshot satuan/faktor disalin dari
+`purchase_items` agar konversi tidak bergantung pada `product_units` yang
+mungkin berubah/nonaktif kemudian. Unik `(receipt_id, purchase_item_id)`.
+
+| Kolom | Tipe | Null | Default | Keterangan |
+| --- | --- | --- | --- | --- |
+| `id` | `uuid` | tidak | — | Primary key. |
+| `company_id` | `uuid` | tidak | — | FK → `companies.id`, `RESTRICT`. |
+| `receipt_id` | `uuid` | tidak | — | FK komposit → `purchase_receipts(company_id, id)`, `RESTRICT`. |
+| `purchase_item_id` | `uuid` | tidak | — | FK komposit → `purchase_items(company_id, id)`, `RESTRICT`. |
+| `entered_quantity` | `decimal(18,3)` | tidak | — | Jumlah dalam `unit_snapshot`. |
+| `unit_snapshot` | `text` | tidak | — | Label satuan saat penerimaan. |
+| `conversion_factor_snapshot` | `decimal(18,6)` | tidak | — | `CHECK (> 0)`. |
+| `base_quantity` | `decimal(18,3)` | tidak | — | Jumlah diterima dalam satuan dasar. |
+| `created_at` | `timestamptz(6)` | tidak | `now()` | Audit. |
+
 ## Index dan constraint
 
 | Index | Tujuan |
@@ -364,6 +449,20 @@ pernah dibulatkan.
 | `product_units_product_id_unit_lower_key` (unique) | Unik case-insensitive per produk. |
 | `product_units_company_id_product_id_idx` | Lookup satuan per produk. |
 | `product_units_company_id_is_active_idx` | Satuan aktif untuk POS/adjust/transfer. |
+| `purchases_company_id_id_key` (unique) | Target FK komposit / identitas tenant. |
+| `purchases_company_id_purchase_number_key` (unique) | Nomor PO unik per tenant. |
+| `purchases_company_id_status_idx` | Filter status pesanan. |
+| `purchases_company_id_supplier_id_idx` | Riwayat per pemasok. |
+| `purchases_company_id_created_at_idx` | Riwayat per periode. |
+| `purchase_items_company_id_id_key` (unique) | Target FK komposit. |
+| `purchase_items_purchase_id_product_id_key` (unique) | Satu baris produk per pesanan. |
+| `purchase_items_company_id_product_id_idx` | Riwayat pembelian per produk. |
+| `purchase_receipts_company_id_id_key` (unique) | Target FK komposit. |
+| `purchase_receipts_company_id_receipt_number_key` (unique) | Nomor RCV unik per tenant. |
+| `purchase_receipts_company_id_client_request_id_key` (unique) | Idempotency key penerimaan. |
+| `purchase_receipts_company_id_purchase_id_idx` | Riwayat penerimaan per pesanan. |
+| `purchase_receipt_items_receipt_id_purchase_item_id_key` (unique) | Satu baris item per penerimaan. |
+| `purchase_receipt_items_company_id_purchase_item_id_idx` | Riwayat per item pesanan. |
 
 Semua foreign key memakai `ON DELETE RESTRICT` (kecuali
 `products.category_id` → `SET NULL`), sehingga riwayat transaksi tidak dapat

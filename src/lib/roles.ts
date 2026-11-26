@@ -45,6 +45,8 @@ export const PERMISSIONS = [
   "transfers.manage",
   "partners.view",
   "partners.manage",
+  "purchases.view",
+  "purchases.manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -71,6 +73,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "transfers.manage",
     "partners.view",
     "partners.manage",
+    "purchases.view",
+    "purchases.manage",
   ],
   INVENTORY_STAFF: [
     "inventory.view",
@@ -80,6 +84,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "warehouses.view",
     "transfers.view",
     "transfers.manage",
+    "purchases.view",
+    "purchases.manage",
   ],
   CASHIER: ["pos.use", "sales.view"],
   FINANCE: [
@@ -91,6 +97,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "accounts.view",
     "transfers.view",
     "partners.view",
+    "purchases.view",
   ],
 };
 

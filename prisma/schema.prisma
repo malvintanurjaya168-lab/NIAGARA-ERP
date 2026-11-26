@@ -49,11 +49,20 @@ enum MovementType {
   SALE_VOID
   TRANSFER_OUT
   TRANSFER_IN
+  PURCHASE_IN
 }
 
 enum TransferStatus {
   DRAFT
   COMPLETED
+  CANCELLED
+}
+
+enum PurchaseStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
   CANCELLED
 }
 
@@ -133,6 +142,10 @@ model Company {
   stockTransferItems StockTransferItem[]
   businessPartners   BusinessPartner[]
   productUnits       ProductUnit[]
+  purchases          Purchase[]
+  purchaseItems      PurchaseItem[]
+  purchaseReceipts   PurchaseReceipt[]
+  purchaseReceiptItems PurchaseReceiptItem[]
 
   @@map("companies")
 }
@@ -157,6 +170,8 @@ model User {
   voidedSales    Sale[]          @relation("VoidedSales")
   stockMovements StockMovement[]
   stockTransfers StockTransfer[] @relation("TransferCreator")
+  purchases      Purchase[]      @relation("PurchaseCreator")
+  receipts       PurchaseReceipt[] @relation("ReceiptReceiver")
 
   @@index([companyId])
   @@index([companyId, role])
@@ -211,6 +226,7 @@ model Product {
   productStocks  ProductStock[]
   transferItems  StockTransferItem[]
   productUnits   ProductUnit[]
+  purchaseItems  PurchaseItem[]
 
   @@unique([companyId, id])
   @@unique([companyId, sku])
@@ -369,6 +385,7 @@ model Warehouse {
   sales          Sale[]
   transfersFrom  StockTransfer[] @relation("TransferFrom")
   transfersTo    StockTransfer[] @relation("TransferTo")
+  purchases      Purchase[]
 
   @@unique([companyId, id])
   @@unique([companyId, code])
@@ -481,10 +498,131 @@ model BusinessPartner {
   updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  purchases Purchase[]
 
   @@unique([companyId, id])
   @@unique([companyId, code])
   @@index([companyId, partnerType])
   @@index([companyId, isActive])
   @@map("business_partners")
+}
+
+// ---------------------------------------------------------------------------
+// Purchase order / receipt (procurement)
+// ---------------------------------------------------------------------------
+// A Purchase is a supplier order. Items are always ordered in the product's
+// base unit for stock math; enteredQuantity/unitSnapshot/
+// conversionFactorSnapshot preserve what the buyer originally selected.
+// receivingQuantity lives on PurchaseReceiptItem lines; receivedBaseQuantity
+// on PurchaseItem is the cumulative received base-unit total. Purchase total
+// is informational only — no payment/AP tracking in this module.
+
+model Purchase {
+  id            String         @id @default(uuid()) @db.Uuid
+  companyId     String         @map("company_id") @db.Uuid
+  purchaseNumber String        @map("purchase_number")
+  supplierId    String         @map("supplier_id") @db.Uuid
+  warehouseId   String         @map("warehouse_id") @db.Uuid
+  status        PurchaseStatus @default(DRAFT)
+  note          String?
+  expectedAt    DateTime?      @map("expected_at") @db.Timestamptz(6)
+  orderedAt     DateTime?      @map("ordered_at") @db.Timestamptz(6)
+  receivedAt    DateTime?      @map("received_at") @db.Timestamptz(6)
+  cancelledAt   DateTime?      @map("cancelled_at") @db.Timestamptz(6)
+  createdById   String         @map("created_by_id") @db.Uuid
+  totalAmount   Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  supplier   BusinessPartner @relation(fields: [companyId, supplierId], references: [companyId, id], onDelete: Restrict)
+  warehouse  Warehouse  @relation(fields: [companyId, warehouseId], references: [companyId, id], onDelete: Restrict)
+  createdBy  User       @relation("PurchaseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  items      PurchaseItem[]
+  receipts   PurchaseReceipt[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, purchaseNumber])
+  @@index([companyId, status])
+  @@index([companyId, supplierId])
+  @@index([companyId, createdAt])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id                    String   @id @default(uuid()) @db.Uuid
+  companyId             String   @map("company_id") @db.Uuid
+  purchaseId            String   @map("purchase_id") @db.Uuid
+  productId             String   @map("product_id") @db.Uuid
+  // enteredQuantity is in the selected unit; baseQuantity is the normalized
+  // base-unit amount that stock math uses. purchasePrice is per ENTERED unit;
+  // baseUnitPrice is the normalized per-base-unit cost used for the last-cost
+  // purchase price update on receipt.
+  enteredQuantity       Decimal  @map("entered_quantity") @db.Decimal(18, 3)
+  unitSnapshot          String   @map("unit_snapshot")
+  conversionFactorSnapshot Decimal @map("conversion_factor_snapshot") @db.Decimal(18, 6)
+  baseQuantity          Decimal  @map("base_quantity") @db.Decimal(18, 3)
+  purchasePrice         Decimal  @map("purchase_price") @db.Decimal(18, 2)
+  baseUnitPrice         Decimal  @map("base_unit_price") @db.Decimal(18, 2)
+  lineTotal             Decimal  @map("line_total") @db.Decimal(18, 2)
+  receivedBaseQuantity  Decimal  @default(0) @map("received_base_quantity") @db.Decimal(18, 3)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company   Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  purchase  Purchase         @relation(fields: [companyId, purchaseId], references: [companyId, id], onDelete: Restrict)
+  product   Product          @relation(fields: [companyId, productId], references: [companyId, id], onDelete: Restrict)
+  receiptItems PurchaseReceiptItem[]
+
+  @@unique([companyId, id])
+  @@unique([purchaseId, productId])
+  @@unique([companyId, purchaseId, id])
+  @@index([companyId, productId])
+  @@map("purchase_items")
+}
+
+model PurchaseReceipt {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  purchaseId    String   @map("purchase_id") @db.Uuid
+  receiptNumber String   @map("receipt_number")
+  receivedAt    DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+  receivedById  String   @map("received_by_id") @db.Uuid
+  note          String?
+  clientRequestId String? @map("client_request_id")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  purchase  Purchase  @relation(fields: [companyId, purchaseId], references: [companyId, id], onDelete: Restrict)
+  receivedBy User    @relation("ReceiptReceiver", fields: [receivedById], references: [id], onDelete: Restrict)
+  items     PurchaseReceiptItem[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, receiptNumber])
+  @@unique([companyId, clientRequestId])
+  @@unique([companyId, id, purchaseId])
+  @@index([companyId, purchaseId])
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptItem {
+  id                    String   @id @default(uuid()) @db.Uuid
+  companyId             String   @map("company_id") @db.Uuid
+  receiptId             String   @map("receipt_id") @db.Uuid
+  purchaseId            String   @map("purchase_id") @db.Uuid
+  purchaseItemId        String   @map("purchase_item_id") @db.Uuid
+  enteredQuantity       Decimal  @map("entered_quantity") @db.Decimal(18, 3)
+  unitSnapshot          String   @map("unit_snapshot")
+  conversionFactorSnapshot Decimal @map("conversion_factor_snapshot") @db.Decimal(18, 6)
+  baseQuantity          Decimal  @map("base_quantity") @db.Decimal(18, 3)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  receipt      PurchaseReceipt @relation(fields: [companyId, receiptId, purchaseId], references: [companyId, id, purchaseId], onDelete: Restrict)
+  purchaseItem PurchaseItem  @relation(fields: [companyId, purchaseId, purchaseItemId], references: [companyId, purchaseId, id], onDelete: Restrict)
+
+  @@unique([receiptId, purchaseItemId])
+  @@index([companyId, purchaseItemId])
+  @@index([companyId, purchaseId])
+  @@map("purchase_receipt_items")
 }

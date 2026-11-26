@@ -572,14 +572,56 @@ lain tidak disentuh.
   detail sale/transfer menampilkan jumlah input vs satuan dasar.
 - RBAC: konfigurasi satuan memakai `inventory.manage`; transaksi memakai
   izin yang sudah ada (`pos.use`, `transfers.*`) — tanpa izin baru.
-- Migrasi `20261126000001_add_tiered_units` dibuat (**belum diterapkan**
-  ke Supabase — menunggu persetujuan): additive — tabel baru, kolom baru
-  + backfill, index, FK, CHECK; tidak menyentuh data existing.
+- Migrasi `20261126000001_add_tiered_units` additive — tabel baru, kolom
+  baru + backfill, index, FK, CHECK; tidak menyentuh data existing.
 - Tes: 174 Vitest lulus (tambahan uji helper konversi, presisi, pembulatan
   harga, konversi checkout/adjust/transfer, snapshot, restore void dalam
   satuan dasar, sinkronisasi unit CRUD, kunci satuan dasar); `prisma
   validate`/`generate`, `tsc --noEmit`, `lint`, dan `npm run build`
   hijau.
+- Migrasi `20261126000001_add_tiered_units` **diterapkan ke Supabase**
+  dan diverifikasi read-only: `product_units` (0 baris), backfill
+  `sale_items` 535/535 benar, invarian stok 0 mismatch, baseline tidak
+  berubah. Detail unit terjual pada halaman detail penjualan menampilkan
+  label satuan aktual (`unitSnapshot`) + ekuivalen satuan dasar.
+
+## 9.11 Purchase Management & Partial Receiving (Phase 4, langkah 4C)
+
+- Model baru: `Purchase` (nomor `PO-YYYYMMDD-NNNN`, pemasok →
+  `business_partners`, gudang tujuan, status `DRAFT → ORDERED →
+  PARTIALLY_RECEIVED → RECEIVED`/`CANCELLED`, `total_amount` informatif),
+  `PurchaseItem` (snapshot satuan + faktor, `base_quantity`,
+  `purchase_price` per satuan terpilih, `base_unit_price` per satuan
+  dasar, `line_total`, `received_base_quantity` kumulatif; satu produk
+  hanya sekali per PO), `PurchaseReceipt` (`RCV-YYYYMMDD-NNNN`,
+  `client_request_id` untuk idempotensi), `PurchaseReceiptItem`.
+- `MovementType` + `PURCHASE_IN`; `PurchaseStatus` enum baru. Semua
+  saldo stok tetap dalam satuan dasar melalui `applyStockDelta` +
+  pergerakan `PURCHASE_IN` (`referenceType: PURCHASE_RECEIPT`).
+- `src/lib/actions/purchases.ts`: create/update (khusus DRAFT)/
+  submit/cancel/receive. Penerimaan memakai
+  `conversionFactorSnapshot` tersimpan (bukan `ProductUnit` live),
+  membatasi sisa pesanan, optimistic-lock `received_base_quantity`,
+  dan menulis receipt + item + mutasi + stok dalam satu transaksi.
+  Status dihitung ulang; kebijakan HPP **last purchase cost per base
+  unit** memperbarui `products.purchase_price` hanya untuk penjualan
+  mendatang (snapshot historis tidak berubah). Tanpa FIFO/weighted
+  average/AP/pembayaran.
+- RBAC `purchases.view`/`purchases.manage`: OWNER/MANAGER/
+  INVENTORY_STAFF manage, FINANCE view, CASHIER tidak ada. Lookup
+  pemasok dibatasi query `purchases.manage` (hanya SUPPLIER/BOTH aktif)
+  sehingga INVENTORY_STAFF tanpa `partners.view` tetap bisa membeli.
+- UI `/purchases` (list + filter + metrik), `/purchases/new`,
+  `/purchases/[id]` (detail, riwayat penerimaan, dialog terima per item,
+  aksi submit/cancel), `/purchases/[id]/edit` untuk draft; nav
+  "Pembelian" di grup Operasional.
+- Tes: 197 Vitest lulus (22 baru: konversi/harga, validasi pemasok/
+  produk/satuan, submit, terima parsial+penuh, over-receipt, tolak draft,
+  idempotensi, isolasi tenant, aturan batal, edit draft, invarian stok);
+  `tsc`, `lint`, `build` hijau.
+- Migrasi `20261127000000_add_purchase_management` dibuat (**belum
+  diterapkan** — menunggu persetujuan): additive — enum, nilai enum
+  movement, 4 tabel, index, FK komposit, CHECK.
 
 ## 10. Batasan dan tindak lanjut
 

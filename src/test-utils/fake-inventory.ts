@@ -6,6 +6,10 @@
 
 import { Prisma } from "@/generated/prisma/client";
 import {
+  fakePartnerPrisma,
+  partnerRows,
+} from "@/test-utils/fake-partners";
+import {
   fakeWarehousePrisma,
   makeWarehouse,
   resetWarehouseRows,
@@ -95,6 +99,66 @@ export interface FakeStockTransferItemRow {
   createdAt: Date;
 }
 
+export interface FakePurchaseRow {
+  id: string;
+  companyId: string;
+  purchaseNumber: string;
+  supplierId: string;
+  warehouseId: string;
+  status: string;
+  note: string | null;
+  expectedAt: Date | null;
+  orderedAt: Date | null;
+  receivedAt: Date | null;
+  cancelledAt: Date | null;
+  createdById: string;
+  totalAmount: Prisma.Decimal;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface FakePurchaseItemRow {
+  id: string;
+  companyId: string;
+  purchaseId: string;
+  productId: string;
+  enteredQuantity: Prisma.Decimal;
+  unitSnapshot: string;
+  conversionFactorSnapshot: Prisma.Decimal;
+  baseQuantity: Prisma.Decimal;
+  purchasePrice: Prisma.Decimal;
+  baseUnitPrice: Prisma.Decimal;
+  lineTotal: Prisma.Decimal;
+  receivedBaseQuantity: Prisma.Decimal;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface FakePurchaseReceiptRow {
+  id: string;
+  companyId: string;
+  purchaseId: string;
+  receiptNumber: string;
+  receivedAt: Date;
+  receivedById: string;
+  note: string | null;
+  clientRequestId: string | null;
+  createdAt: Date;
+}
+
+export interface FakePurchaseReceiptItemRow {
+  id: string;
+  companyId: string;
+  receiptId: string;
+  purchaseId: string;
+  purchaseItemId: string;
+  enteredQuantity: Prisma.Decimal;
+  unitSnapshot: string;
+  conversionFactorSnapshot: Prisma.Decimal;
+  baseQuantity: Prisma.Decimal;
+  createdAt: Date;
+}
+
 export interface FakeSaleItemRow {
   productId: string;
   quantity: Prisma.Decimal;
@@ -133,6 +197,10 @@ export const stockMovementRows: FakeStockMovementRow[] = [];
 export const saleRows: FakeSaleRow[] = [];
 export const stockTransferRows: FakeStockTransferRow[] = [];
 export const stockTransferItemRows: FakeStockTransferItemRow[] = [];
+export const purchaseRows: FakePurchaseRow[] = [];
+export const purchaseItemRows: FakePurchaseItemRow[] = [];
+export const purchaseReceiptRows: FakePurchaseReceiptRow[] = [];
+export const purchaseReceiptItemRows: FakePurchaseReceiptItemRow[] = [];
 
 let idCounter = 0;
 
@@ -144,6 +212,10 @@ export function resetInventoryRows({
   sales = [],
   transfers = [],
   transferItems = [],
+  purchases = [],
+  purchaseItems = [],
+  purchaseReceipts = [],
+  purchaseReceiptItems = [],
 }: {
   products?: FakeProductRow[];
   productUnits?: FakeProductUnitRow[];
@@ -152,6 +224,10 @@ export function resetInventoryRows({
   sales?: FakeSaleRow[];
   transfers?: FakeStockTransferRow[];
   transferItems?: FakeStockTransferItemRow[];
+  purchases?: FakePurchaseRow[];
+  purchaseItems?: FakePurchaseItemRow[];
+  purchaseReceipts?: FakePurchaseReceiptRow[];
+  purchaseReceiptItems?: FakePurchaseReceiptItemRow[];
 } = {}) {
   productRows.length = 0;
   productUnitRows.length = 0;
@@ -160,6 +236,10 @@ export function resetInventoryRows({
   saleRows.length = 0;
   stockTransferRows.length = 0;
   stockTransferItemRows.length = 0;
+  purchaseRows.length = 0;
+  purchaseItemRows.length = 0;
+  purchaseReceiptRows.length = 0;
+  purchaseReceiptItemRows.length = 0;
   productRows.push(...products);
   productUnitRows.push(...productUnits);
   productStockRows.push(...productStocks);
@@ -167,6 +247,11 @@ export function resetInventoryRows({
   saleRows.push(...sales);
   stockTransferRows.push(...transfers);
   stockTransferItemRows.push(...transferItems);
+  purchaseRows.push(...purchases);
+  purchaseItemRows.push(...purchaseItems);
+  purchaseReceiptRows.push(...purchaseReceipts);
+  purchaseReceiptItemRows.push(...purchaseReceiptItems);
+  partnerRows.length = 0;
   idCounter = 0;
 }
 
@@ -267,6 +352,92 @@ export function makeStockTransferItem(
   };
 }
 
+export function makePurchase(
+  overrides: Partial<FakePurchaseRow> & {
+    id: string;
+    companyId: string;
+    purchaseNumber: string;
+    supplierId: string;
+    warehouseId: string;
+  },
+): FakePurchaseRow {
+  const now = new Date("2026-01-01T00:00:00Z");
+  return {
+    status: "DRAFT",
+    note: null,
+    expectedAt: null,
+    orderedAt: null,
+    receivedAt: null,
+    cancelledAt: null,
+    createdById: "user-1",
+    totalAmount: new Prisma.Decimal(0),
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+export function makePurchaseItem(
+  overrides: Partial<FakePurchaseItemRow> & {
+    id: string;
+    companyId: string;
+    purchaseId: string;
+    productId: string;
+  },
+): FakePurchaseItemRow {
+  const now = new Date("2026-01-01T00:00:00Z");
+  return {
+    enteredQuantity: new Prisma.Decimal(1),
+    unitSnapshot: "pcs",
+    conversionFactorSnapshot: new Prisma.Decimal(1),
+    baseQuantity: new Prisma.Decimal(1),
+    purchasePrice: new Prisma.Decimal(1000),
+    baseUnitPrice: new Prisma.Decimal(1000),
+    lineTotal: new Prisma.Decimal(1000),
+    receivedBaseQuantity: new Prisma.Decimal(0),
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+export function makePurchaseReceipt(
+  overrides: Partial<FakePurchaseReceiptRow> & {
+    id: string;
+    companyId: string;
+    purchaseId: string;
+    receiptNumber: string;
+  },
+): FakePurchaseReceiptRow {
+  return {
+    receivedAt: new Date("2026-01-01T00:00:00Z"),
+    receivedById: "user-1",
+    note: null,
+    clientRequestId: null,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+export function makePurchaseReceiptItem(
+  overrides: Partial<FakePurchaseReceiptItemRow> & {
+    id: string;
+    companyId: string;
+    receiptId: string;
+    purchaseId: string;
+    purchaseItemId: string;
+  },
+): FakePurchaseReceiptItemRow {
+  return {
+    enteredQuantity: new Prisma.Decimal(1),
+    unitSnapshot: "pcs",
+    conversionFactorSnapshot: new Prisma.Decimal(1),
+    baseQuantity: new Prisma.Decimal(1),
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
 function compareValues(value: unknown, operand: unknown): number {
   if (value instanceof Date && operand instanceof Date) {
     return value.getTime() - operand.getTime();
@@ -277,6 +448,12 @@ function compareValues(value: unknown, operand: unknown): number {
 }
 
 function matchesCondition(value: unknown, condition: unknown): boolean {
+  if (
+    value instanceof Prisma.Decimal &&
+    condition instanceof Prisma.Decimal
+  ) {
+    return value.equals(condition);
+  }
   if (condition !== null && typeof condition === "object") {
     const cond = condition as Record<string, unknown>;
     if ("startsWith" in cond) {
@@ -787,6 +964,277 @@ const stockTransferItemDelegate = {
   },
 };
 
+function purchaseItemsOf(purchaseId: string, companyId: string) {
+  return purchaseItemRows
+    .filter(
+      (item) => item.purchaseId === purchaseId && item.companyId === companyId,
+    )
+    .map((item) => {
+      const product = productRows.find(
+        (candidate) =>
+          candidate.id === item.productId &&
+          candidate.companyId === companyId,
+      );
+      return {
+        ...item,
+        product: product
+          ? { id: product.id, isActive: product.isActive, unit: product.unit }
+          : null,
+      };
+    });
+}
+
+function receiptCountOf(purchaseId: string, companyId: string) {
+  return purchaseReceiptRows.filter(
+    (receipt) => receipt.purchaseId === purchaseId && receipt.companyId === companyId,
+  ).length;
+}
+
+function decoratePurchase(row: FakePurchaseRow) {
+  return {
+    ...row,
+    items: purchaseItemsOf(row.id, row.companyId),
+    _count: { receipts: receiptCountOf(row.id, row.companyId) },
+  };
+}
+
+function applyPurchaseOrderBy(
+  rows: FakePurchaseRow[],
+  orderBy: unknown,
+): FakePurchaseRow[] {
+  const clauses = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+  if (clauses.length === 0) return rows;
+  return [...rows].sort((a, b) => {
+    for (const clause of clauses as Record<string, string>[]) {
+      const [field, direction] = Object.entries(clause)[0] ?? [];
+      if (!field) continue;
+      const av = a[field as keyof FakePurchaseRow];
+      const bv = b[field as keyof FakePurchaseRow];
+      let cmp: number;
+      if (av instanceof Date && bv instanceof Date) {
+        cmp = av.getTime() - bv.getTime();
+      } else {
+        cmp = String(av ?? "").localeCompare(String(bv ?? ""));
+      }
+      if (cmp !== 0) return direction === "desc" ? -cmp : cmp;
+    }
+    return 0;
+  });
+}
+
+const purchaseDelegate = {
+  async findFirst(args: { where?: Where; orderBy?: unknown } = {}) {
+    const matched = purchaseRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    const ordered = applyPurchaseOrderBy(matched, args.orderBy);
+    const row = ordered[0];
+    return row ? decoratePurchase(row) : null;
+  },
+  async findMany(args: { where?: Where; orderBy?: unknown } = {}) {
+    const matched = purchaseRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    return applyPurchaseOrderBy(matched, args.orderBy).map(decoratePurchase);
+  },
+  async create(args: {
+    data: Record<string, unknown> & {
+      items?: { create?: Record<string, unknown>[] };
+    };
+  }) {
+    const now = new Date();
+    const { items, ...rest } = args.data;
+    const row: FakePurchaseRow = {
+      id: crypto.randomUUID(),
+      companyId: "",
+      purchaseNumber: "",
+      supplierId: "",
+      warehouseId: "",
+      status: "DRAFT",
+      note: null,
+      expectedAt: null,
+      orderedAt: null,
+      receivedAt: null,
+      cancelledAt: null,
+      createdById: "",
+      totalAmount: new Prisma.Decimal(0),
+      createdAt: now,
+      updatedAt: now,
+      ...rest,
+    } as FakePurchaseRow;
+    purchaseRows.push(row);
+    for (const item of items?.create ?? []) {
+      purchaseItemRows.push({
+        id: crypto.randomUUID(),
+        companyId: String(item.companyId ?? row.companyId),
+        purchaseId: row.id,
+        productId: String(item.productId),
+        enteredQuantity: item.enteredQuantity as Prisma.Decimal,
+        unitSnapshot: String(item.unitSnapshot),
+        conversionFactorSnapshot:
+          item.conversionFactorSnapshot as Prisma.Decimal,
+        baseQuantity: item.baseQuantity as Prisma.Decimal,
+        purchasePrice: item.purchasePrice as Prisma.Decimal,
+        baseUnitPrice: item.baseUnitPrice as Prisma.Decimal,
+        lineTotal: item.lineTotal as Prisma.Decimal,
+        receivedBaseQuantity: new Prisma.Decimal(0),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return { id: row.id, purchaseNumber: row.purchaseNumber };
+  },
+  async update(args: { where?: Where; data: Record<string, unknown> }) {
+    const row = purchaseRows.find((candidate) =>
+      matchWhere(candidate as never, args.where),
+    );
+    if (!row) {
+      const error = new Error("Record to update not found.") as Error & {
+        code?: string;
+      };
+      error.code = "P2025";
+      throw error;
+    }
+    Object.assign(row, args.data, { updatedAt: new Date() });
+    return decoratePurchase(row);
+  },
+  async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
+    const matched = purchaseRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    for (const row of matched) {
+      Object.assign(row, args.data, { updatedAt: new Date() });
+    }
+    return { count: matched.length };
+  },
+};
+
+const purchaseItemDelegate = {
+  async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
+    const matched = purchaseItemRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    for (const row of matched) {
+      for (const [field, value] of Object.entries(args.data)) {
+        if (field === "receivedBaseQuantity") {
+          const update = value as
+            | { increment?: Prisma.Decimal }
+            | Prisma.Decimal;
+          if (update instanceof Prisma.Decimal) {
+            row.receivedBaseQuantity = update;
+          } else if (update?.increment !== undefined) {
+            row.receivedBaseQuantity = row.receivedBaseQuantity.add(
+              update.increment,
+            );
+          }
+        } else {
+          (row as unknown as Record<string, unknown>)[field] = value;
+        }
+      }
+      row.updatedAt = new Date();
+    }
+    return { count: matched.length };
+  },
+  async deleteMany(args: { where?: Where }) {
+    const matched = purchaseItemRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    for (const row of matched) {
+      purchaseItemRows.splice(purchaseItemRows.indexOf(row), 1);
+    }
+    return { count: matched.length };
+  },
+  async createMany(args: { data: Record<string, unknown>[] }) {
+    for (const item of args.data) {
+      purchaseItemRows.push({
+        id: crypto.randomUUID(),
+        companyId: "",
+        purchaseId: "",
+        productId: "",
+        enteredQuantity: new Prisma.Decimal(0),
+        unitSnapshot: "",
+        conversionFactorSnapshot: new Prisma.Decimal(1),
+        baseQuantity: new Prisma.Decimal(0),
+        purchasePrice: new Prisma.Decimal(0),
+        baseUnitPrice: new Prisma.Decimal(0),
+        lineTotal: new Prisma.Decimal(0),
+        receivedBaseQuantity: new Prisma.Decimal(0),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...item,
+      } as FakePurchaseItemRow);
+    }
+    return { count: args.data.length };
+  },
+};
+
+const purchaseReceiptDelegate = {
+  async findFirst(args: { where?: Where; orderBy?: unknown } = {}) {
+    const matched = purchaseReceiptRows.filter((row) =>
+      matchWhere(row as never, args.where),
+    );
+    const clauses = Array.isArray(args.orderBy)
+      ? args.orderBy
+      : args.orderBy
+        ? [args.orderBy]
+        : [];
+    const ordered = [...matched].sort((a, b) => {
+      for (const clause of clauses as Record<string, string>[]) {
+        const [field, direction] = Object.entries(clause)[0] ?? [];
+        if (!field) continue;
+        const av = a[field as keyof FakePurchaseReceiptRow];
+        const bv = b[field as keyof FakePurchaseReceiptRow];
+        const cmp = String(av ?? "").localeCompare(String(bv ?? ""));
+        if (cmp !== 0) return direction === "desc" ? -cmp : cmp;
+      }
+      return 0;
+    });
+    return ordered[0] ?? null;
+  },
+  async create(args: {
+    data: Record<string, unknown> & {
+      items?: { create?: Record<string, unknown>[] };
+    };
+    select?: unknown;
+  }) {
+    const now = new Date();
+    const { items, ...rest } = args.data;
+    const row: FakePurchaseReceiptRow = {
+      id: crypto.randomUUID(),
+      companyId: "",
+      purchaseId: "",
+      receiptNumber: "",
+      receivedAt: now,
+      receivedById: "",
+      note: null,
+      clientRequestId: null,
+      createdAt: now,
+      ...rest,
+    } as FakePurchaseReceiptRow;
+    purchaseReceiptRows.push(row);
+    for (const item of items?.create ?? []) {
+      purchaseReceiptItemRows.push({
+        id: crypto.randomUUID(),
+        companyId: String(item.companyId ?? row.companyId),
+        receiptId: row.id,
+        purchaseId: String(item.purchaseId ?? row.purchaseId),
+        purchaseItemId: String(item.purchaseItemId),
+        enteredQuantity: item.enteredQuantity as Prisma.Decimal,
+        unitSnapshot: String(item.unitSnapshot),
+        conversionFactorSnapshot:
+          item.conversionFactorSnapshot as Prisma.Decimal,
+        baseQuantity: item.baseQuantity as Prisma.Decimal,
+        createdAt: now,
+      });
+    }
+    return {
+      id: row.id,
+      receiptNumber: row.receiptNumber,
+      purchaseId: row.purchaseId,
+    };
+  },
+};
+
 const categoryDelegate = makeRowsDelegate<{
   id: string;
   companyId: string;
@@ -815,6 +1263,10 @@ interface FakeInventoryClient {
   sale: typeof saleDelegate;
   stockTransfer: typeof stockTransferDelegate;
   stockTransferItem: typeof stockTransferItemDelegate;
+  purchase: typeof purchaseDelegate;
+  purchaseItem: typeof purchaseItemDelegate;
+  purchaseReceipt: typeof purchaseReceiptDelegate;
+  businessPartner: (typeof fakePartnerPrisma)["businessPartner"];
   category: Delegate;
   $transaction(
     callback: (tx: FakeInventoryClient) => Promise<unknown> | unknown,
@@ -844,6 +1296,10 @@ function snapshotRows() {
     saleRows,
     stockTransferRows,
     stockTransferItemRows,
+    purchaseRows,
+    purchaseItemRows,
+    purchaseReceiptRows,
+    purchaseReceiptItemRows,
     warehouseRows,
   ].map((rows) => rows.map((row) => cloneValue(row)));
 }
@@ -857,6 +1313,10 @@ function restoreRows(snapshot: unknown[][]) {
     saleRows,
     stockTransferRows,
     stockTransferItemRows,
+    purchaseRows,
+    purchaseItemRows,
+    purchaseReceiptRows,
+    purchaseReceiptItemRows,
     warehouseRows,
   ];
   targets.forEach((rows, index) => {
@@ -895,6 +1355,10 @@ const client: FakeInventoryClient = {
   sale: saleDelegate,
   stockTransfer: stockTransferDelegate,
   stockTransferItem: stockTransferItemDelegate,
+  purchase: purchaseDelegate,
+  purchaseItem: purchaseItemDelegate,
+  purchaseReceipt: purchaseReceiptDelegate,
+  businessPartner: fakePartnerPrisma.businessPartner,
   category: categoryDelegate as never,
   async $transaction(callback) {
     const snapshot = snapshotRows();

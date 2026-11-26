@@ -108,8 +108,17 @@ Last updated: 26 November 2026
   base-unit balances and historical snapshots, product form unit editor,
   POS unit selector, 174 Vitest + tsc/lint/build green. Migration file
   `20261126000001_add_tiered_units` created, **not yet applied**.
-- [ ] Apply migration `20261126000001_add_tiered_units` to Supabase
-  (requires explicit approval).
+- [x] Purchase management & partial receiving (Step 4C): `Purchase` /
+  `PurchaseItem` / `PurchaseReceipt` / `PurchaseReceiptItem` models +
+  `PurchaseStatus` enum + `PURCHASE_IN` movement, purchase actions
+  (create/edit-draft/submit/cancel/receive) with tiered-unit snapshots
+  and last-purchase-cost updates, `/purchases` UI, `purchases.view`/
+  `purchases.manage` RBAC, 197 Vitest + tsc/lint/build green. Migration
+  `20261127000000_add_purchase_management` created, **not yet applied**.
+- [x] Apply migration `20261126000001_add_tiered_units` to Supabase —
+  applied & verified.
+- [ ] Apply migration `20261127000000_add_purchase_management` to
+  Supabase (requires explicit approval).
 - [ ] Warehouse-scoped stock views/reports.
 
 ## Explicitly out of scope
