@@ -50,8 +50,51 @@ import { formatIDR, formatNumber, formatQuantity } from "@/lib/format";
 import type { PosProduct, PosWarehouse } from "@/lib/queries/pos";
 import { cn } from "@/lib/utils";
 
-interface CartLine extends PosProduct {
+interface UnitOption {
+  /** null = base unit (implicit factor 1) */
+  id: string | null;
+  label: string;
+  factor: number;
+  price: number;
+}
+
+interface CartLine {
+  product: PosProduct;
+  unitId: string | null;
+  unitLabel: string;
+  factor: number;
+  unitPrice: number;
   quantity: number;
+}
+
+function round2(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+function unitOptions(product: PosProduct): UnitOption[] {
+  const options: UnitOption[] = [
+    {
+      id: null,
+      label: product.unit,
+      factor: 1,
+      price: product.sellingPrice,
+    },
+  ];
+  for (const unit of product.units) {
+    options.push({
+      id: unit.id,
+      label: unit.unit,
+      factor: unit.conversionFactor,
+      price:
+        unit.sellingPriceOverride ??
+        round2(product.sellingPrice * unit.conversionFactor),
+    });
+  }
+  return options;
+}
+
+function cartKey(productId: string, unitId: string | null) {
+  return `${productId}::${unitId ?? "base"}`;
 }
 
 type Receipt = Extract<CheckoutResult, { ok: true }>;
@@ -84,6 +127,11 @@ export function PosTerminal({
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [cart, setCart] = useState<Record<string, number>>({});
+  const unitMap = useMemo(() => {
+    const map = new Map<string, UnitOption[]>();
+    for (const product of products) map.set(product.id, unitOptions(product));
+    return map;
+  }, [products]);
   const [pendingWarehouse, setPendingWarehouse] = useState<string | null>(
     null,
   );
@@ -120,56 +168,127 @@ export function PosTerminal({
 
   const cartLines = useMemo<CartLine[]>(() => {
     const lines: CartLine[] = [];
-    for (const [id, quantity] of Object.entries(cart)) {
-      const product = productMap.get(id);
-      if (product && quantity > 0) lines.push({ ...product, quantity });
+    for (const [key, quantity] of Object.entries(cart)) {
+      if (quantity <= 0) continue;
+      const [productId, unitKey] = key.split("::");
+      const product = productMap.get(productId);
+      if (!product) continue;
+      const unitId = unitKey === "base" ? null : unitKey;
+      const option = (unitMap.get(productId) ?? []).find(
+        (entry) => entry.id === unitId,
+      );
+      if (!option) continue;
+      lines.push({
+        product,
+        unitId: option.id,
+        unitLabel: option.label,
+        factor: option.factor,
+        unitPrice: option.price,
+        quantity,
+      });
     }
     return lines;
-  }, [cart, productMap]);
+  }, [cart, productMap, unitMap]);
+
+  /** Total base-unit quantity already in the cart for a product. */
+  function baseQtyInCart(productId: string) {
+    return cartLines
+      .filter((line) => line.product.id === productId)
+      .reduce((sum, line) => sum + line.quantity * line.factor, 0);
+  }
+
+  function lineBaseQty(line: CartLine) {
+    return line.quantity * line.factor;
+  }
 
   const total = cartLines.reduce(
-    (sum, line) => sum + line.sellingPrice * line.quantity,
+    (sum, line) => sum + line.unitPrice * line.quantity,
     0,
   );
   const itemCount = cartLines.reduce((sum, line) => sum + line.quantity, 0);
 
-  function addProduct(product: PosProduct) {
-    if (product.stockQuantity <= 0) return;
-    const current = cart[product.id] ?? 0;
-    if (current >= product.stockQuantity) {
-      toast.error(
-        `Stok ${product.name} hanya ${formatQuantity(product.stockQuantity, product.unit)}.`,
-      );
-      return;
-    }
-    setCart((previous) => ({ ...previous, [product.id]: current + 1 }));
+  function stockError(product: PosProduct) {
+    toast.error(
+      `Stok ${product.name} hanya ${formatQuantity(product.stockQuantity, product.unit)}.`,
+    );
   }
 
-  function changeQuantity(productId: string, delta: number) {
-    const product = productMap.get(productId);
-    if (!product) return;
+  function addProduct(product: PosProduct) {
+    if (product.stockQuantity <= 0) return;
+    const key = cartKey(product.id, null);
+    const used = baseQtyInCart(product.id);
+    if (used + 1 > product.stockQuantity) {
+      stockError(product);
+      return;
+    }
+    setCart((previous) => ({ ...previous, [key]: (previous[key] ?? 0) + 1 }));
+  }
+
+  function changeQuantity(key: string, delta: number) {
+    const line = cartLines.find((entry) =>
+      cartKey(entry.product.id, entry.unitId) === key,
+    );
+    if (!line) return;
     setCart((previous) => {
-      const current = previous[productId] ?? 0;
+      const current = previous[key] ?? 0;
       const next = current + delta;
       if (next <= 0) {
         const copy = { ...previous };
-        delete copy[productId];
+        delete copy[key];
         return copy;
       }
-      if (next > product.stockQuantity) {
-        toast.error(
-          `Stok ${product.name} hanya ${formatQuantity(product.stockQuantity, product.unit)}.`,
-        );
+      const usedElsewhere = cartLines
+        .filter(
+          (entry) =>
+            entry.product.id === line.product.id &&
+            cartKey(entry.product.id, entry.unitId) !== key,
+        )
+        .reduce((sum, entry) => sum + entry.quantity * entry.factor, 0);
+      if (usedElsewhere + next * line.factor > line.product.stockQuantity) {
+        stockError(line.product);
         return previous;
       }
-      return { ...previous, [productId]: next };
+      return { ...previous, [key]: next };
     });
   }
 
-  function removeLine(productId: string) {
+  function changeUnit(key: string, unitId: string | null) {
+    const line = cartLines.find((entry) =>
+      cartKey(entry.product.id, entry.unitId) === key,
+    );
+    if (!line || unitId === line.unitId) return;
+    const option = (unitMap.get(line.product.id) ?? []).find(
+      (entry) => entry.id === unitId,
+    );
+    if (!option) return;
+    const newKey = cartKey(line.product.id, unitId);
+    setCart((previous) => {
+      const usedElsewhere = cartLines
+        .filter(
+          (entry) =>
+            entry.product.id === line.product.id &&
+            cartKey(entry.product.id, entry.unitId) !== key &&
+            cartKey(entry.product.id, entry.unitId) !== newKey,
+        )
+        .reduce((sum, entry) => sum + entry.quantity * entry.factor, 0);
+      const existingInTarget = previous[newKey] ?? 0;
+      const totalTargetBase =
+        usedElsewhere + (existingInTarget + line.quantity) * option.factor;
+      if (totalTargetBase > line.product.stockQuantity + 1e-9) {
+        stockError(line.product);
+        return previous;
+      }
+      const copy = { ...previous };
+      delete copy[key];
+      copy[newKey] = (copy[newKey] ?? 0) + line.quantity;
+      return copy;
+    });
+  }
+
+  function removeLine(key: string) {
     setCart((previous) => {
       const copy = { ...previous };
-      delete copy[productId];
+      delete copy[key];
       return copy;
     });
   }
@@ -202,8 +321,9 @@ export function PosTerminal({
     if (cartLines.length === 0 || pending) return;
 
     const items = cartLines.map((line) => ({
-      productId: line.id,
+      productId: line.product.id,
       quantity: line.quantity,
+      ...(line.unitId ? { unitId: line.unitId } : {}),
     }));
 
     startTransition(async () => {
@@ -321,7 +441,9 @@ export function PosTerminal({
           ) : (
             <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 2xl:grid-cols-4">
               {filtered.map((product) => {
-                const inCart = cart[product.id] ?? 0;
+                const inCart = cartLines
+                  .filter((line) => line.product.id === product.id)
+                  .reduce((sum, line) => sum + line.quantity, 0);
                 const unavailable = product.stockQuantity <= 0;
                 return (
                   <button
@@ -417,34 +539,66 @@ export function PosTerminal({
               </div>
             ) : (
               <ul className="space-y-1">
-                {cartLines.map((line) => (
+                {cartLines.map((line) => {
+                  const key = cartKey(line.product.id, line.unitId);
+                  const options = unitMap.get(line.product.id) ?? [];
+                  const baseQty = lineBaseQty(line);
+                  return (
                   <li
-                    key={line.id}
+                    key={key}
                     className="rounded-lg px-2 py-2 transition-colors hover:bg-muted/50"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate text-[12px] font-medium">
-                          {line.name}
+                          {line.product.name}
                         </p>
                         <p className="text-[10px] text-muted-foreground">
-                          {formatIDR(line.sellingPrice)} · {line.unit}
+                          {formatIDR(line.unitPrice)} · {line.unitLabel}
+                          {line.factor !== 1
+                            ? ` (= ${formatQuantity(baseQty, line.product.unit)})`
+                            : ""}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => removeLine(line.id)}
+                        onClick={() => removeLine(key)}
                         className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-destructive"
-                        aria-label={`Hapus ${line.name}`}
+                        aria-label={`Hapus ${line.product.name}`}
                       >
                         <X className="size-3" />
                       </button>
                     </div>
-                    <div className="mt-1.5 flex items-center justify-between">
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1">
+                        {options.length > 1 ? (
+                          <Select
+                            value={line.unitId ?? "base"}
+                            onValueChange={(value) =>
+                              changeUnit(key, value === "base" ? null : value)
+                            }
+                          >
+                            <SelectTrigger
+                              className="h-6 w-[86px] px-1.5 text-[10.5px]"
+                              aria-label="Pilih satuan"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {options.map((option) => (
+                                <SelectItem
+                                  key={option.id ?? "base"}
+                                  value={option.id ?? "base"}
+                                >
+                                  {option.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : null}
                         <button
                           type="button"
-                          onClick={() => changeQuantity(line.id, -1)}
+                          onClick={() => changeQuantity(key, -1)}
                           className="grid size-6 place-items-center rounded-md border border-border bg-card hover:bg-muted"
                           aria-label="Kurangi jumlah"
                         >
@@ -455,7 +609,7 @@ export function PosTerminal({
                         </span>
                         <button
                           type="button"
-                          onClick={() => changeQuantity(line.id, 1)}
+                          onClick={() => changeQuantity(key, 1)}
                           className="grid size-6 place-items-center rounded-md border border-border bg-card hover:bg-muted"
                           aria-label="Tambah jumlah"
                         >
@@ -463,11 +617,12 @@ export function PosTerminal({
                         </button>
                       </div>
                       <p className="text-[12px] font-semibold tabular-nums">
-                        {formatIDR(line.sellingPrice * line.quantity)}
+                        {formatIDR(line.unitPrice * line.quantity)}
                       </p>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </div>

@@ -9,6 +9,12 @@ import { ActionError, type ActionResult } from "@/lib/errors";
 import { formatQuantity } from "@/lib/format";
 import { todayKey } from "@/lib/periods";
 import { applyStockDelta } from "@/lib/stock";
+import {
+  effectiveSellingPrice,
+  resolveUnit,
+  toBaseQuantity,
+  type UnitLike,
+} from "@/lib/units";
 
 export type CheckoutResult =
   | {
@@ -39,6 +45,15 @@ const checkoutSchema = z.object({
           .number()
           .positive("Jumlah harus lebih dari 0.")
           .max(1_000_000, "Jumlah terlalu besar."),
+        unitId: z.preprocess(
+          (value) =>
+            value === null ||
+            (typeof value === "string" &&
+              (value.trim() === "" || value === "base" || value === "none"))
+              ? undefined
+              : value,
+          z.string().uuid("Satuan tidak valid.").optional(),
+        ),
       }),
     )
     .min(1, "Keranjang masih kosong.")
@@ -120,21 +135,33 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
       };
     }
 
-    const merged = new Map<string, number>();
+    // Merge identical product+unit lines.
+    const merged = new Map<string, { productId: string; unitId?: string; quantity: number }>();
     for (const item of parsed.data.items) {
-      merged.set(item.productId, (merged.get(item.productId) ?? 0) + item.quantity);
+      const key = `${item.productId}|${item.unitId ?? ""}`;
+      const existing = merged.get(key);
+      if (existing) {
+        existing.quantity += item.quantity;
+      } else {
+        merged.set(key, {
+          productId: item.productId,
+          unitId: item.unitId,
+          quantity: item.quantity,
+        });
+      }
     }
 
-    const lines = [...merged.entries()].map(([productId, quantity]) => ({
-      productId,
-      quantity: new Prisma.Decimal(quantity),
+    const lines = [...merged.values()].map((line) => ({
+      productId: line.productId,
+      unitId: line.unitId,
+      quantity: new Prisma.Decimal(line.quantity),
     }));
 
     const products = await prisma.product.findMany({
       where: {
         companyId: user.companyId,
         isActive: true,
-        id: { in: lines.map((line) => line.productId) },
+        id: { in: [...new Set(lines.map((line) => line.productId))] },
       },
       select: {
         id: true,
@@ -144,25 +171,63 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
         sellingPrice: true,
         purchasePrice: true,
         stockQuantity: true,
+        productUnits: {
+          where: { isActive: true },
+          select: {
+            id: true,
+            unit: true,
+            conversionFactor: true,
+            sellingPriceOverride: true,
+            isActive: true,
+            sortOrder: true,
+          },
+        },
       },
     });
 
     const productMap = new Map(products.map((product) => [product.id, product]));
 
-    for (const line of lines) {
+    // Resolve units and convert to base quantities up-front so stock checks
+    // and error messages operate on authoritative base units.
+    const resolvedLines = lines.map((line) => {
       const product = productMap.get(line.productId);
-      if (!product) {
+      if (!product) return { line, product: null, unit: null, baseQuantity: null, unitPrice: null };
+      const unit = resolveUnit(
+        product.unit,
+        product.productUnits as UnitLike[],
+        line.unitId,
+      );
+      const baseQuantity = unit
+        ? toBaseQuantity(line.quantity, unit.factor)
+        : null;
+      const unitPrice =
+        unit && baseQuantity !== null
+          ? effectiveSellingPrice(
+              product.sellingPrice,
+              unit.factor,
+              unit.sellingPriceOverride,
+            )
+          : null;
+      return { line, product, unit, baseQuantity, unitPrice };
+    });
+
+    for (const entry of resolvedLines) {
+      const { line, product, unit, baseQuantity, unitPrice } = entry;
+      if (!product || !unit || baseQuantity === null || unitPrice === null) {
         return {
           ok: false,
-          error: "Salah satu produk tidak tersedia atau sudah dinonaktifkan.",
+          error: unit && baseQuantity === null
+            ? `Jumlah ${product?.name ?? "produk"} tidak dapat dikonversi tepat ke satuan dasar.`
+            : "Salah satu produk tidak tersedia, satuan tidak valid, atau sudah dinonaktifkan.",
         };
       }
-      if (product.stockQuantity.lt(line.quantity)) {
+      if (product.stockQuantity.lt(baseQuantity)) {
         return {
           ok: false,
           error: `Stok ${product.name} tidak mencukupi. Tersedia ${formatQuantity(product.stockQuantity, product.unit)}.`,
         };
       }
+      void line;
     }
 
     const warehouse = await prisma.warehouse.findFirst({
@@ -187,25 +252,29 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
         const result = await prisma.$transaction(async (tx) => {
           const snapshots = [];
 
-          for (const line of lines) {
-            const product = productMap.get(line.productId);
-            if (!product) {
+          for (const entry of resolvedLines) {
+            const { product, unit, baseQuantity, unitPrice } = entry;
+            if (!product || !unit || baseQuantity === null || unitPrice === null) {
               throw new ActionError("Produk tidak ditemukan.", "NOT_FOUND");
             }
+            const enteredQuantity = entry.line.quantity;
 
             const balance = await applyStockDelta(tx, {
               companyId: user.companyId,
               productId: product.id,
               warehouseId: warehouse.id,
-              delta: line.quantity.neg(),
+              delta: baseQuantity.neg(),
             });
 
             snapshots.push({
               product,
-              quantity: line.quantity,
+              unit,
+              quantity: enteredQuantity,
+              baseQuantity,
+              unitPrice,
               previousQuantity: balance.previousQuantity,
               newQuantity: balance.newQuantity,
-              subtotal: product.sellingPrice.mul(line.quantity),
+              subtotal: unitPrice.mul(enteredQuantity),
             });
           }
 
@@ -229,9 +298,11 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
                   productId: snapshot.product.id,
                   productNameSnapshot: snapshot.product.name,
                   skuSnapshot: snapshot.product.sku,
-                  unitSnapshot: snapshot.product.unit,
+                  unitSnapshot: snapshot.unit.label,
                   quantity: snapshot.quantity,
-                  sellingPriceSnapshot: snapshot.product.sellingPrice,
+                  baseQuantity: snapshot.baseQuantity,
+                  conversionFactorSnapshot: snapshot.unit.factor,
+                  sellingPriceSnapshot: snapshot.unitPrice,
                   purchaseCostSnapshot: snapshot.product.purchasePrice,
                   subtotal: snapshot.subtotal,
                 })),
@@ -246,7 +317,7 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
                 companyId: user.companyId,
                 productId: snapshot.product.id,
                 movementType: "SALE",
-                quantityDelta: snapshot.quantity.neg(),
+                quantityDelta: snapshot.baseQuantity.neg(),
                 previousQuantity: snapshot.previousQuantity,
                 newQuantity: snapshot.newQuantity,
                 reason: `Penjualan ${sale.transactionNumber}`,
@@ -363,7 +434,7 @@ export async function voidSaleAction(
         status: true,
         warehouseId: true,
         items: {
-          select: { productId: true, quantity: true },
+          select: { productId: true, baseQuantity: true },
         },
       },
     });
@@ -424,7 +495,7 @@ export async function voidSaleAction(
           companyId: user.companyId,
           productId: item.productId,
           warehouseId,
-          delta: item.quantity,
+          delta: item.baseQuantity,
         });
 
         await tx.stockMovement.create({
@@ -432,7 +503,7 @@ export async function voidSaleAction(
             companyId: user.companyId,
             productId: item.productId,
             movementType: "SALE_VOID",
-            quantityDelta: item.quantity,
+            quantityDelta: item.baseQuantity,
             previousQuantity: balance.previousQuantity,
             newQuantity: balance.newQuantity,
             reason: `Pembatalan ${sale.transactionNumber}: ${parsed.data.reason}`,

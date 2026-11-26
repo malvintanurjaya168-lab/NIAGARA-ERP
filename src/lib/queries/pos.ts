@@ -1,12 +1,22 @@
 import { prisma } from "@/lib/prisma";
 
+export interface PosUnit {
+  id: string;
+  unit: string;
+  conversionFactor: number;
+  sellingPriceOverride: number | null;
+  sortOrder: number;
+}
+
 export interface PosProduct {
   id: string;
   name: string;
   sku: string;
   unit: string;
   sellingPrice: number;
-  /** Available quantity in the selected warehouse (ProductStock). */
+  /** Active alternate units (base unit is implicit). */
+  units: PosUnit[];
+  /** Available quantity in the selected warehouse (ProductStock, base units). */
   stockQuantity: number;
   category: { id: string; name: string } | null;
 }
@@ -41,6 +51,17 @@ export async function getPosCatalog(
       unit: true,
       sellingPrice: true,
       category: { select: { id: true, name: true } },
+      productUnits: {
+        where: { isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { unit: "asc" }],
+        select: {
+          id: true,
+          unit: true,
+          conversionFactor: true,
+          sellingPriceOverride: true,
+          sortOrder: true,
+        },
+      },
     },
   });
 
@@ -62,6 +83,16 @@ export async function getPosCatalog(
     sku: product.sku,
     unit: product.unit,
     sellingPrice: Number(product.sellingPrice),
+    units: product.productUnits.map((unit) => ({
+      id: unit.id,
+      unit: unit.unit,
+      conversionFactor: Number(unit.conversionFactor),
+      sellingPriceOverride:
+        unit.sellingPriceOverride === null
+          ? null
+          : Number(unit.sellingPriceOverride),
+      sortOrder: unit.sortOrder,
+    })),
     stockQuantity: stockByProduct.get(product.id) ?? 0,
     category: product.category,
   }));

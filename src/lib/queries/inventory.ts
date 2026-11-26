@@ -344,6 +344,15 @@ export interface ProductMovement {
   createdBy: string;
 }
 
+export interface ProductUnitInfo {
+  id: string;
+  unit: string;
+  conversionFactor: number;
+  sellingPriceOverride: number | null;
+  isActive: boolean;
+  sortOrder: number;
+}
+
 export interface ProductDetail {
   id: string;
   sku: string;
@@ -357,6 +366,7 @@ export interface ProductDetail {
   createdAt: string;
   updatedAt: string;
   category: { id: string; name: string } | null;
+  units: ProductUnitInfo[];
   movements: ProductMovement[];
   soldUnits: number;
   soldRevenue: number;
@@ -381,6 +391,17 @@ export async function getProductDetail(
       createdAt: true,
       updatedAt: true,
       category: { select: { id: true, name: true } },
+      productUnits: {
+        orderBy: [{ sortOrder: "asc" }, { unit: "asc" }],
+        select: {
+          id: true,
+          unit: true,
+          conversionFactor: true,
+          sellingPriceOverride: true,
+          isActive: true,
+          sortOrder: true,
+        },
+      },
       stockMovements: {
         orderBy: { createdAt: "desc" },
         take: 20,
@@ -402,7 +423,7 @@ export async function getProductDetail(
 
   const sold = await prisma.saleItem.aggregate({
     where: { productId, sale: { companyId, status: "COMPLETED" } },
-    _sum: { quantity: true, subtotal: true },
+    _sum: { baseQuantity: true, subtotal: true },
   });
 
   return {
@@ -418,6 +439,17 @@ export async function getProductDetail(
     createdAt: product.createdAt.toISOString(),
     updatedAt: product.updatedAt.toISOString(),
     category: product.category,
+    units: product.productUnits.map((unit) => ({
+      id: unit.id,
+      unit: unit.unit,
+      conversionFactor: Number(unit.conversionFactor),
+      sellingPriceOverride:
+        unit.sellingPriceOverride === null
+          ? null
+          : Number(unit.sellingPriceOverride),
+      isActive: unit.isActive,
+      sortOrder: unit.sortOrder,
+    })),
     movements: product.stockMovements.map((movement) => ({
       id: movement.id,
       movementType: movement.movementType,
@@ -428,7 +460,7 @@ export async function getProductDetail(
       createdAt: movement.createdAt.toISOString(),
       createdBy: movement.createdBy.fullName,
     })),
-    soldUnits: Number(sold._sum.quantity ?? 0),
+    soldUnits: Number(sold._sum.baseQuantity ?? 0),
     soldRevenue: Number(sold._sum.subtotal ?? 0),
   };
 }

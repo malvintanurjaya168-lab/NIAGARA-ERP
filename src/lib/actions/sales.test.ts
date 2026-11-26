@@ -5,6 +5,7 @@ import { requireActionUser } from "@/lib/auth-guards";
 import {
   makeProduct,
   makeProductStock,
+  makeProductUnit,
   makeWarehouse,
   productRows,
   productStockRows,
@@ -43,6 +44,7 @@ const WH = "55555555-5555-4555-8555-555555555551";
 const WH2 = "55555555-5555-4555-8555-555555555552";
 const WH_B = "77777777-7777-4777-8777-777777777777";
 const PROD = "44444444-4444-4444-8444-444444444444";
+const UNIT_PAK = "66666666-6666-4666-8666-666666666661";
 
 function fd(entries: Record<string, string>): FormData {
   const data = new FormData();
@@ -94,6 +96,15 @@ function seed() {
         productId: PROD,
         warehouseId: WH2,
         quantity: new Prisma.Decimal(4),
+      }),
+    ],
+    productUnits: [
+      makeProductUnit({
+        id: UNIT_PAK,
+        companyId: "co-a",
+        productId: PROD,
+        unit: "pak",
+        conversionFactor: new Prisma.Decimal(6),
       }),
     ],
   });
@@ -165,6 +176,48 @@ describe("checkoutAction", () => {
     expect(saleRows).toHaveLength(0);
   });
 
+  it("sells in an alternate unit and snapshots base quantity", async () => {
+    const result = await checkoutAction(
+      checkoutFd({
+        items: JSON.stringify([{ productId: PROD, quantity: 1, unitId: UNIT_PAK }]),
+      }),
+    );
+    expect(result.ok).toBe(true);
+    // 1 pak = 6 pcs deducted from the default warehouse (had 6).
+    expect(productStockRows.find((r) => r.id === "ps-1")?.quantity.toString()).toBe("0");
+    expect(productRows[0]?.stockQuantity.toString()).toBe("4");
+    const item = saleRows[0]?.items[0];
+    expect(item?.quantity.toString()).toBe("1");
+    expect(item?.baseQuantity?.toString()).toBe("6");
+    expect(item?.conversionFactorSnapshot?.toString()).toBe("6");
+    expect(item?.unitSnapshot).toBe("pak");
+    const movement = stockMovementRows.at(-1);
+    expect(movement?.quantityDelta.toString()).toBe("-6");
+  });
+
+  it("rejects alternate-unit sales exceeding base-unit stock", async () => {
+    const result = await checkoutAction(
+      checkoutFd({
+        items: JSON.stringify([{ productId: PROD, quantity: 2, unitId: UNIT_PAK }]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(saleRows).toHaveLength(0);
+    expect(productRows[0]?.stockQuantity.toString()).toBe("10");
+  });
+
+  it("rejects unknown or inactive unit ids", async () => {
+    const result = await checkoutAction(
+      checkoutFd({
+        items: JSON.stringify([
+          { productId: PROD, quantity: 1, unitId: "99999999-9999-4999-8999-999999999999" },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(saleRows).toHaveLength(0);
+  });
+
   it("returns the recorded sale on clientRequestId retry", async () => {
     const first = await checkoutAction(checkoutFd());
     expect(first.ok).toBe(true);
@@ -193,7 +246,15 @@ describe("voidSaleAction", () => {
       voidedAt: null,
       voidedById: null,
       voidReason: null,
-      items: [{ productId: PROD, quantity: new Prisma.Decimal(2) }],
+      items: [
+        {
+          productId: PROD,
+          quantity: new Prisma.Decimal(1),
+          baseQuantity: new Prisma.Decimal(6),
+          conversionFactorSnapshot: new Prisma.Decimal(6),
+          unitSnapshot: "pak",
+        },
+      ],
       createdAt: new Date("2026-01-02T00:00:00Z"),
       ...overrides,
     } as never);
@@ -203,13 +264,14 @@ describe("voidSaleAction", () => {
     return fd({ saleId: SALE_ID, reason: "Salah input" });
   }
 
-  it("restores stock to the original sale warehouse", async () => {
+  it("restores base-unit stock to the original sale warehouse", async () => {
     seedSale();
     const result = await voidSaleAction(undefined, voidFd());
     expect(result.ok).toBe(true);
-    expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("6");
+    // Sale was 1 pak (6 pcs base): void restores 6 base units, not 1.
+    expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("10");
     expect(productStockRows.find((r) => r.id === "ps-1")?.quantity.toString()).toBe("6");
-    expect(productRows[0]?.stockQuantity.toString()).toBe("12");
+    expect(productRows[0]?.stockQuantity.toString()).toBe("16");
     const movement = stockMovementRows.at(-1);
     expect(movement?.warehouseId).toBe(WH2);
     expect(movement?.movementType).toBe("SALE_VOID");
@@ -220,7 +282,7 @@ describe("voidSaleAction", () => {
     seedSale({ warehouseId: null });
     const result = await voidSaleAction(undefined, voidFd());
     expect(result.ok).toBe(true);
-    expect(productStockRows.find((r) => r.id === "ps-1")?.quantity.toString()).toBe("8");
+    expect(productStockRows.find((r) => r.id === "ps-1")?.quantity.toString()).toBe("12");
     expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("4");
     expect(stockMovementRows.at(-1)?.warehouseId).toBe(WH);
   });

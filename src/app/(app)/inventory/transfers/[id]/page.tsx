@@ -162,7 +162,9 @@ export default async function TransferDetailPage({
                       {item.sku}
                     </TableCell>
                     <TableCell className="text-right text-[12px] font-medium tabular-nums">
-                      {formatQuantity(item.quantity, item.unit)}
+                      {item.enteredQuantity !== null && item.unitSnapshot
+                        ? `${formatQuantity(item.enteredQuantity, item.unitSnapshot)} (= ${formatQuantity(item.quantity, item.unit)})`
+                        : formatQuantity(item.quantity, item.unit)}
                     </TableCell>
                   </TableRow>
                 ))}

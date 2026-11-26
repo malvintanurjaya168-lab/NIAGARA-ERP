@@ -71,13 +71,39 @@ export interface FakeStockTransferRow {
   updatedAt: Date;
 }
 
+export interface FakeProductUnitRow {
+  id: string;
+  companyId: string;
+  productId: string;
+  unit: string;
+  conversionFactor: Prisma.Decimal;
+  sellingPriceOverride: Prisma.Decimal | null;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface FakeStockTransferItemRow {
   id: string;
   companyId: string;
   transferId: string;
   productId: string;
   quantity: Prisma.Decimal;
+  unitSnapshot?: string | null;
+  enteredQuantity?: Prisma.Decimal | null;
   createdAt: Date;
+}
+
+export interface FakeSaleItemRow {
+  productId: string;
+  quantity: Prisma.Decimal;
+  baseQuantity?: Prisma.Decimal;
+  conversionFactorSnapshot?: Prisma.Decimal;
+  unitSnapshot?: string;
+  sellingPriceSnapshot?: Prisma.Decimal;
+  purchaseCostSnapshot?: Prisma.Decimal;
+  subtotal?: Prisma.Decimal;
 }
 
 export interface FakeSaleRow {
@@ -93,13 +119,15 @@ export interface FakeSaleRow {
   voidedAt: Date | null;
   voidedById: string | null;
   voidReason: string | null;
-  items: { productId: string; quantity: Prisma.Decimal }[];
+  soldAt?: Date;
+  items: FakeSaleItemRow[];
   createdAt: Date;
 }
 
 type Where = Record<string, unknown>;
 
 export const productRows: FakeProductRow[] = [];
+export const productUnitRows: FakeProductUnitRow[] = [];
 export const productStockRows: FakeProductStockRow[] = [];
 export const stockMovementRows: FakeStockMovementRow[] = [];
 export const saleRows: FakeSaleRow[] = [];
@@ -110,6 +138,7 @@ let idCounter = 0;
 
 export function resetInventoryRows({
   products = [],
+  productUnits = [],
   productStocks = [],
   warehouses = [],
   sales = [],
@@ -117,6 +146,7 @@ export function resetInventoryRows({
   transferItems = [],
 }: {
   products?: FakeProductRow[];
+  productUnits?: FakeProductUnitRow[];
   productStocks?: FakeProductStockRow[];
   warehouses?: FakeWarehouseRow[];
   sales?: FakeSaleRow[];
@@ -124,12 +154,14 @@ export function resetInventoryRows({
   transferItems?: FakeStockTransferItemRow[];
 } = {}) {
   productRows.length = 0;
+  productUnitRows.length = 0;
   productStockRows.length = 0;
   stockMovementRows.length = 0;
   saleRows.length = 0;
   stockTransferRows.length = 0;
   stockTransferItemRows.length = 0;
   productRows.push(...products);
+  productUnitRows.push(...productUnits);
   productStockRows.push(...productStocks);
   resetWarehouseRows(warehouses);
   saleRows.push(...sales);
@@ -194,6 +226,26 @@ export function makeStockTransfer(
     createdById: "user-1",
     completedAt: null,
     cancelledAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+export function makeProductUnit(
+  overrides: Partial<FakeProductUnitRow> & {
+    id: string;
+    companyId: string;
+    productId: string;
+  },
+): FakeProductUnitRow {
+  const now = new Date("2026-01-01T00:00:00Z");
+  return {
+    unit: "pak",
+    conversionFactor: new Prisma.Decimal(6),
+    sellingPriceOverride: null,
+    isActive: true,
+    sortOrder: 0,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -363,7 +415,34 @@ function makeRowsDelegate<T extends { id: string }>(
   };
 }
 
-const productDelegate = makeRowsDelegate(productRows, () => ({
+/** Units belonging to a product (mimics the productUnits relation). */
+function unitsOf(product: FakeProductRow) {
+  return productUnitRows.filter(
+    (unit) => unit.productId === product.id && unit.companyId === product.companyId,
+  );
+}
+
+function decorateProduct<T>(row: T): T {
+  const product = row as FakeProductRow;
+  const saleItemCount = saleRows
+    .filter((sale) => sale.companyId === product.companyId)
+    .reduce(
+      (sum, sale) =>
+        sum + sale.items.filter((item) => item.productId === product.id).length,
+      0,
+    );
+  const movementCount = stockMovementRows.filter(
+    (movement) =>
+      movement.productId === product.id && movement.companyId === product.companyId,
+  ).length;
+  return {
+    ...product,
+    productUnits: unitsOf(product),
+    _count: { saleItems: saleItemCount, stockMovements: movementCount },
+  } as T;
+}
+
+const baseProductDelegate = makeRowsDelegate(productRows, () => ({
   companyId: "",
   categoryId: null,
   sku: "",
@@ -374,6 +453,47 @@ const productDelegate = makeRowsDelegate(productRows, () => ({
   stockQuantity: new Prisma.Decimal(0),
   minimumStock: new Prisma.Decimal(0),
   isActive: true,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+}));
+
+const productDelegate: Delegate = {
+  async findFirst(args: { where?: Where } = {}) {
+    const row = await baseProductDelegate.findFirst(args);
+    return row ? decorateProduct(row) : null;
+  },
+  async findMany(args: { where?: Where } = {}) {
+    const rows = await baseProductDelegate.findMany(args);
+    return rows.map((row) => decorateProduct(row));
+  },
+  async findUnique(args: { where?: Where } = {}) {
+    const row = await baseProductDelegate.findUnique(args);
+    return row ? decorateProduct(row) : null;
+  },
+  async count(args: { where?: Where } = {}) {
+    return baseProductDelegate.count(args);
+  },
+  async create(args: { data: Record<string, unknown> }) {
+    const row = await baseProductDelegate.create(args);
+    return decorateProduct(row);
+  },
+  async update(args: { where?: Where; data: Record<string, unknown> }) {
+    const row = await baseProductDelegate.update(args);
+    return decorateProduct(row);
+  },
+  async updateMany(args: { where?: Where; data: Record<string, unknown> }) {
+    return baseProductDelegate.updateMany(args);
+  },
+};
+
+const productUnitDelegate = makeRowsDelegate(productUnitRows, () => ({
+  companyId: "",
+  productId: "",
+  unit: "",
+  conversionFactor: new Prisma.Decimal(1),
+  sellingPriceOverride: null,
+  isActive: true,
+  sortOrder: 0,
   createdAt: new Date(),
   updatedAt: new Date(),
 }));
@@ -414,7 +534,43 @@ const saleDelegate = {
     const row = saleRows.find((candidate) =>
       matchWhere(candidate as never, args.where),
     );
-    return row ? { ...row, _count: { items: row.items.length } } : null;
+    return row
+      ? {
+          ...row,
+          soldAt: row.soldAt ?? row.createdAt,
+          items: row.items.map((item) => {
+            const product = productRows.find(
+              (candidate) =>
+                candidate.id === item.productId &&
+                candidate.companyId === row.companyId,
+            );
+            return {
+              ...item,
+              baseQuantity: item.baseQuantity ?? item.quantity,
+              conversionFactorSnapshot:
+                item.conversionFactorSnapshot ?? new Prisma.Decimal(1),
+              product: { unit: product?.unit ?? "pcs" },
+            };
+          }),
+          _count: { items: row.items.length },
+          cashier: { fullName: `Kasir ${row.cashierId}` },
+          voidedBy: row.voidedById ? { fullName: `User ${row.voidedById}` } : null,
+          warehouse: row.warehouseId
+            ? (() => {
+                const wh = warehouseRows.find(
+                  (w) => w.id === row.warehouseId && w.companyId === row.companyId,
+                );
+                return wh ? { name: wh.name, code: wh.code } : null;
+              })()
+            : null,
+          company: {
+            name: "Perusahaan Uji",
+            address: null,
+            phone: null,
+            contactEmail: null,
+          },
+        }
+      : null;
   },
   async findMany(args: { where?: Where } = {}) {
     return saleRows.filter((row) => matchWhere(row as never, args.where));
@@ -446,6 +602,13 @@ const saleDelegate = {
       items: nestedItems.map((item) => ({
         productId: String(item.productId),
         quantity: item.quantity as Prisma.Decimal,
+        baseQuantity:
+          (item.baseQuantity as Prisma.Decimal | undefined) ??
+          (item.quantity as Prisma.Decimal),
+        conversionFactorSnapshot:
+          (item.conversionFactorSnapshot as Prisma.Decimal | undefined) ??
+          new Prisma.Decimal(1),
+        unitSnapshot: item.unitSnapshot as string | undefined,
       })),
     } as FakeSaleRow;
     saleRows.push(row);
@@ -589,6 +752,9 @@ const stockTransferDelegate = {
         transferId: row.id,
         productId: String(item.productId),
         quantity: item.quantity as Prisma.Decimal,
+        unitSnapshot: (item.unitSnapshot as string | null | undefined) ?? null,
+        enteredQuantity:
+          (item.enteredQuantity as Prisma.Decimal | null | undefined) ?? null,
         createdAt: now,
       });
     }
@@ -640,6 +806,7 @@ const categoryDelegate = makeRowsDelegate<{
 
 interface FakeInventoryClient {
   product: Delegate;
+  productUnit: Delegate;
   productStock: Omit<Delegate, "findUnique"> & {
     findUnique(args: { where: Where }): Promise<unknown>;
   };
@@ -671,6 +838,7 @@ function cloneValue(value: unknown): unknown {
 function snapshotRows() {
   return [
     productRows,
+    productUnitRows,
     productStockRows,
     stockMovementRows,
     saleRows,
@@ -683,6 +851,7 @@ function snapshotRows() {
 function restoreRows(snapshot: unknown[][]) {
   const targets = [
     productRows,
+    productUnitRows,
     productStockRows,
     stockMovementRows,
     saleRows,
@@ -698,6 +867,7 @@ function restoreRows(snapshot: unknown[][]) {
 
 const client: FakeInventoryClient = {
   product: productDelegate,
+  productUnit: productUnitDelegate,
   productStock: {
     ...productStockDelegate,
     async findUnique(args: { where: Where }) {

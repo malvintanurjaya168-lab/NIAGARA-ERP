@@ -128,6 +128,8 @@ CREATE TABLE "sale_items" (
     "sku_snapshot" TEXT NOT NULL,
     "unit_snapshot" TEXT NOT NULL,
     "quantity" DECIMAL(18,3) NOT NULL,
+    "base_quantity" DECIMAL(18,3) NOT NULL,
+    "conversion_factor_snapshot" DECIMAL(18,6) NOT NULL DEFAULT 1,
     "selling_price_snapshot" DECIMAL(18,2) NOT NULL,
     "purchase_cost_snapshot" DECIMAL(18,2) NOT NULL,
     "subtotal" DECIMAL(18,2) NOT NULL,
@@ -227,6 +229,8 @@ CREATE TABLE "stock_transfer_items" (
     "transfer_id" UUID NOT NULL,
     "product_id" UUID NOT NULL,
     "quantity" DECIMAL(18,3) NOT NULL,
+    "unit_snapshot" TEXT,
+    "entered_quantity" DECIMAL(18,3),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "stock_transfer_items_pkey" PRIMARY KEY ("id"),
@@ -249,6 +253,24 @@ CREATE TABLE "business_partners" (
     "updated_at" TIMESTAMPTZ(6) NOT NULL,
 
     CONSTRAINT "business_partners_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "product_units" (
+    "id" UUID NOT NULL,
+    "company_id" UUID NOT NULL,
+    "product_id" UUID NOT NULL,
+    "unit" TEXT NOT NULL,
+    "conversion_factor" DECIMAL(18,6) NOT NULL,
+    "selling_price_override" DECIMAL(18,2),
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "sort_order" SMALLINT NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "product_units_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "product_units_factor_positive" CHECK ("conversion_factor" > 0),
+    CONSTRAINT "product_units_price_nonneg" CHECK ("selling_price_override" IS NULL OR "selling_price_override" >= 0)
 );
 
 -- CreateIndex
@@ -386,8 +408,29 @@ CREATE INDEX "business_partners_company_id_partner_type_idx" ON "business_partne
 -- CreateIndex
 CREATE INDEX "business_partners_company_id_is_active_idx" ON "business_partners"("company_id", "is_active");
 
+-- CreateIndex
+CREATE UNIQUE INDEX "product_units_company_id_id_key" ON "product_units"("company_id", "id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "product_units_product_id_unit_key" ON "product_units"("product_id", "unit");
+
+-- CreateIndex
+CREATE INDEX "product_units_company_id_product_id_idx" ON "product_units"("company_id", "product_id");
+
+-- CreateIndex
+CREATE INDEX "product_units_company_id_is_active_idx" ON "product_units"("company_id", "is_active");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "product_units_product_id_unit_lower_key" ON "product_units"("product_id", lower("unit"));
+
 -- AddForeignKey
 ALTER TABLE "business_partners" ADD CONSTRAINT "business_partners_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "product_units" ADD CONSTRAINT "product_units_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "product_units" ADD CONSTRAINT "product_units_company_id_product_id_fkey" FOREIGN KEY ("company_id", "product_id") REFERENCES "products"("company_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "users" ADD CONSTRAINT "users_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

@@ -127,6 +127,8 @@ export interface TransferItemDetail {
   sku: string;
   unit: string;
   quantity: number;
+  enteredQuantity: number | null;
+  unitSnapshot: string | null;
 }
 
 export interface TransferDetail {
@@ -166,6 +168,8 @@ export async function getTransferDetail(
           id: true,
           productId: true,
           quantity: true,
+          enteredQuantity: true,
+          unitSnapshot: true,
           product: { select: { name: true, sku: true, unit: true } },
         },
       },
@@ -192,8 +196,18 @@ export async function getTransferDetail(
       sku: item.product.sku,
       unit: item.product.unit,
       quantity: Number(item.quantity),
+      enteredQuantity:
+        item.enteredQuantity === null ? null : Number(item.enteredQuantity),
+      unitSnapshot: item.unitSnapshot,
     })),
   };
+}
+
+export interface TransferUnitOption {
+  id: string;
+  unit: string;
+  conversionFactor: number;
+  sortOrder: number;
 }
 
 export interface TransferProductOption {
@@ -201,6 +215,8 @@ export interface TransferProductOption {
   name: string;
   sku: string;
   unit: string;
+  /** Active alternate units (base unit is implicit). */
+  units: TransferUnitOption[];
   /** quantity per warehouseId */
   stocks: Record<string, number>;
 }
@@ -218,6 +234,16 @@ export async function getTransferProductOptions(
       sku: true,
       unit: true,
       productStocks: { select: { warehouseId: true, quantity: true } },
+      productUnits: {
+        where: { isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { unit: "asc" }],
+        select: {
+          id: true,
+          unit: true,
+          conversionFactor: true,
+          sortOrder: true,
+        },
+      },
     },
   });
 
@@ -231,6 +257,12 @@ export async function getTransferProductOptions(
       name: product.name,
       sku: product.sku,
       unit: product.unit,
+      units: product.productUnits.map((unit) => ({
+        id: unit.id,
+        unit: unit.unit,
+        conversionFactor: Number(unit.conversionFactor),
+        sortOrder: unit.sortOrder,
+      })),
       stocks,
     };
   });

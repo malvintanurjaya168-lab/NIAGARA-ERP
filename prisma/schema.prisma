@@ -63,6 +63,39 @@ enum PartnerType {
   BOTH
 }
 
+// ---------------------------------------------------------------------------
+// Product unit (tiered unit of measure)
+// ---------------------------------------------------------------------------
+// products.unit remains the BASE unit label. Each ProductUnit row defines an
+// additional sellable/purchasable unit whose conversionFactor expresses how
+// many base units one of this unit contains:
+//   baseQuantity = enteredQuantity x conversionFactor
+// All authoritative balances (stockQuantity, product_stocks, movements,
+// transfer items) stay in base units. The base unit itself is implicit
+// (factor 1) and never stored as a ProductUnit row.
+
+model ProductUnit {
+  id                  String   @id @default(uuid()) @db.Uuid
+  companyId           String   @map("company_id") @db.Uuid
+  productId           String   @map("product_id") @db.Uuid
+  unit                String
+  conversionFactor    Decimal  @map("conversion_factor") @db.Decimal(18, 6)
+  sellingPriceOverride Decimal? @map("selling_price_override") @db.Decimal(18, 2)
+  isActive            Boolean  @default(true) @map("is_active")
+  sortOrder           Int      @default(0) @map("sort_order") @db.SmallInt
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [companyId, productId], references: [companyId, id], onDelete: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([productId, unit])
+  @@index([companyId, productId])
+  @@index([companyId, isActive])
+  @@map("product_units")
+}
+
 enum AccountType {
   ASSET
   LIABILITY
@@ -99,6 +132,7 @@ model Company {
   stockTransfers     StockTransfer[]
   stockTransferItems StockTransferItem[]
   businessPartners   BusinessPartner[]
+  productUnits       ProductUnit[]
 
   @@map("companies")
 }
@@ -176,6 +210,7 @@ model Product {
   stockMovements StockMovement[]
   productStocks  ProductStock[]
   transferItems  StockTransferItem[]
+  productUnits   ProductUnit[]
 
   @@unique([companyId, id])
   @@unique([companyId, sku])
@@ -231,7 +266,15 @@ model SaleItem {
   skuSnapshot          String   @map("sku_snapshot")
   unitSnapshot         String   @map("unit_snapshot")
   quantity             Decimal  @db.Decimal(18, 3)
+  // quantity in the selected unit; baseQuantity is the normalized
+  // base-unit amount actually deducted from inventory. conversionFactorSnapshot
+  // preserves the factor at transaction time so later unit changes cannot
+  // rewrite history. Legacy rows are backfilled with baseQuantity = quantity
+  // and conversionFactorSnapshot = 1 (they were sold in the base unit).
+  baseQuantity         Decimal  @map("base_quantity") @db.Decimal(18, 3)
+  conversionFactorSnapshot Decimal @default(1) @map("conversion_factor_snapshot") @db.Decimal(18, 6)
   sellingPriceSnapshot Decimal  @map("selling_price_snapshot") @db.Decimal(18, 2)
+  // purchase cost per BASE unit at transaction time
   purchaseCostSnapshot Decimal  @map("purchase_cost_snapshot") @db.Decimal(18, 2)
   subtotal             Decimal  @db.Decimal(18, 2)
   createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -398,7 +441,12 @@ model StockTransferItem {
   companyId  String   @map("company_id") @db.Uuid
   transferId String   @map("transfer_id") @db.Uuid
   productId  String   @map("product_id") @db.Uuid
+  // quantity is always stored in BASE units. unitSnapshot/enteredQuantity
+  // preserve the unit and amount the user originally entered (descriptive
+  // only — never used for stock math).
   quantity   Decimal  @db.Decimal(18, 3)
+  unitSnapshot    String?  @map("unit_snapshot")
+  enteredQuantity Decimal? @map("entered_quantity") @db.Decimal(18, 3)
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   company  Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)

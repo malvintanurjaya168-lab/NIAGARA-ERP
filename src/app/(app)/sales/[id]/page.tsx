@@ -144,6 +144,9 @@ export default async function SaleDetailPage({
                     </td>
                     <td className="whitespace-nowrap py-2.5 pr-3 text-right text-[11.5px] tabular-nums text-muted-foreground">
                       {formatQuantity(item.quantity, item.unit)}
+                      {item.conversionFactorSnapshot !== 1
+                        ? ` (= ${formatQuantity(item.baseQuantity)} ${item.baseUnit})`
+                        : ""}
                     </td>
                     <td className="whitespace-nowrap py-2.5 text-right text-[11.5px] font-medium tabular-nums">
                       {formatIDR(item.subtotal)}

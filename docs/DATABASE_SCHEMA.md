@@ -110,8 +110,8 @@ Master produk dan saldo stok saat ini.
 | `category_id` | `uuid` | ya | — | FK → `categories.id`, `SET NULL`. |
 | `sku` | `text` | tidak | — | Unik per perusahaan. |
 | `name` | `text` | tidak | — | Nama produk. |
-| `unit` | `text` | tidak | `pcs` | Satuan jual. |
-| `purchase_price` | `decimal(18,2)` | tidak | — | HPP terkini. |
+| `unit` | `text` | tidak | `pcs` | Satuan dasar (base unit). Semua saldo stok disimpan dalam satuan ini. Hanya dapat diubah selama produk belum memiliki stok atau riwayat transaksi. |
+| `purchase_price` | `decimal(18,2)` | tidak | — | HPP terkini per satuan dasar. |
 | `selling_price` | `decimal(18,2)` | tidak | — | Harga jual terkini. |
 | `stock_quantity` | `decimal(18,3)` | tidak | `0` | Saldo stok; tidak boleh negatif. |
 | `minimum_stock` | `decimal(18,3)` | tidak | `0` | Ambang peringatan stok menipis. |
@@ -155,9 +155,11 @@ Baris item transaksi dengan snapshot historis.
 | `product_name_snapshot` | `text` | tidak | — | Nama saat transaksi. |
 | `sku_snapshot` | `text` | tidak | — | SKU saat transaksi. |
 | `unit_snapshot` | `text` | tidak | — | Satuan saat transaksi. |
-| `quantity` | `decimal(18,3)` | tidak | — | Kuantitas. |
-| `selling_price_snapshot` | `decimal(18,2)` | tidak | — | Harga jual saat transaksi. |
-| `purchase_cost_snapshot` | `decimal(18,2)` | tidak | — | HPP saat transaksi. |
+| `quantity` | `decimal(18,3)` | tidak | — | Kuantitas dalam satuan terpilih (`unit_snapshot`). |
+| `base_quantity` | `decimal(18,3)` | tidak | — | Kuantitas ternormalisasi ke satuan dasar; dasar perhitungan stok dan COGS. Data lama di-backfill = `quantity`. |
+| `conversion_factor_snapshot` | `decimal(18,6)` | tidak | `1` | Faktor konversi saat transaksi; snapshot agar perubahan satuan tidak mengubah histori. |
+| `selling_price_snapshot` | `decimal(18,2)` | tidak | — | Harga jual per satuan terpilih saat transaksi. |
+| `purchase_cost_snapshot` | `decimal(18,2)` | tidak | — | HPP per satuan dasar saat transaksi. |
 | `subtotal` | `decimal(18,2)` | tidak | — | `quantity × selling_price_snapshot`. |
 | `created_at` | `timestamptz(6)` | tidak | `now()` | Waktu dibuat. |
 
@@ -280,8 +282,34 @@ Baris item transfer.
 | `company_id` | `uuid` | tidak | — | FK → `companies.id`, `RESTRICT`. |
 | `transfer_id` | `uuid` | tidak | — | FK komposit `(company_id, transfer_id)` → `stock_transfers(company_id, id)`, `RESTRICT`. |
 | `product_id` | `uuid` | tidak | — | FK komposit `(company_id, product_id)` → `products(company_id, id)`, `RESTRICT`. |
-| `quantity` | `decimal(18,3)` | tidak | — | Kuantitas; `CHECK (quantity > 0)`. Unik per `(transfer_id, product_id)`. |
+| `quantity` | `decimal(18,3)` | tidak | — | Kuantitas dalam **satuan dasar**; `CHECK (quantity > 0)`. Unik per `(transfer_id, product_id)`. |
+| `unit_snapshot` | `text` | ya | — | Label satuan yang dipilih saat input (deskriptif; `NULL` untuk data lama). |
+| `entered_quantity` | `decimal(18,3)` | ya | — | Jumlah yang dimasukkan dalam satuan terpilih (deskriptif; `NULL` untuk data lama). |
 | `created_at` | `timestamptz(6)` | tidak | `now()` | Waktu dibuat. |
+
+### `product_units`
+
+Satuan tambahan per produk (satuan bertingkat). `products.unit` tetap
+menjadi satuan dasar; baris ini mendefinisikan satuan alternatif dengan
+faktor konversi ke satuan dasar. Satuan dasar sendiri implisit (faktor 1)
+dan tidak pernah disimpan di sini.
+
+| Kolom | Tipe | Null | Default | Keterangan |
+| --- | --- | --- | --- | --- |
+| `id` | `uuid` | tidak | — | Primary key. |
+| `company_id` | `uuid` | tidak | — | FK → `companies.id`, `RESTRICT`. |
+| `product_id` | `uuid` | tidak | — | FK komposit `(company_id, product_id)` → `products(company_id, id)`, `RESTRICT`. |
+| `unit` | `text` | tidak | — | Label satuan; unik per produk (case-insensitive). |
+| `conversion_factor` | `decimal(18,6)` | tidak | — | Jumlah satuan dasar per 1 satuan ini; `CHECK (> 0)`. |
+| `selling_price_override` | `decimal(18,2)` | ya | — | Harga jual per satuan ini; `NULL` = `selling_price × factor` (dibulatkan HALF_UP). |
+| `is_active` | `boolean` | tidak | `true` | Satuan nonaktif tidak dapat dipakai transaksi baru. |
+| `sort_order` | `smallint` | tidak | `0` | Urutan tampil. |
+| `created_at` | `timestamptz(6)` | tidak | `now()` | Waktu dibuat. |
+| `updated_at` | `timestamptz(6)` | tidak | — | Diperbarui aplikasi. |
+
+Konversi: `base_quantity = entered_quantity × conversion_factor`. Hasil
+harus tepat dalam 3 desimal — input yang melampaui presisi ditolak, tidak
+pernah dibulatkan.
 
 ## Index dan constraint
 
@@ -327,6 +355,15 @@ Baris item transfer.
 | `stock_transfers_company_id_created_at_idx` | Riwayat transfer per periode. |
 | `stock_transfer_items_transfer_id_product_id_key` (unique) | Satu baris produk per transfer. |
 | `stock_transfer_items_company_id_product_id_idx` | Riwayat per produk. |
+| `business_partners_company_id_id_key` (unique) | Target FK / identitas tenant. |
+| `business_partners_company_id_code_key` (unique) | Kode mitra unik per tenant (NULL diizinkan). |
+| `business_partners_company_id_partner_type_idx` | Filter jenis mitra. |
+| `business_partners_company_id_is_active_idx` | Filter mitra aktif. |
+| `product_units_company_id_id_key` (unique) | Identitas tenant. |
+| `product_units_product_id_unit_key` (unique) | Label satuan unik per produk. |
+| `product_units_product_id_unit_lower_key` (unique) | Unik case-insensitive per produk. |
+| `product_units_company_id_product_id_idx` | Lookup satuan per produk. |
+| `product_units_company_id_is_active_idx` | Satuan aktif untuk POS/adjust/transfer. |
 
 Semua foreign key memakai `ON DELETE RESTRICT` (kecuali
 `products.category_id` → `SET NULL`), sehingga riwayat transaksi tidak dapat
@@ -341,8 +378,9 @@ terhapus secara tidak sengaja.
   untuk total, HPP, atau laba.
 - `sales.total_amount = Σ sale_items.subtotal`.
 - `subtotal = quantity × selling_price_snapshot`, dibulatkan ke 2 desimal.
-- `laba kotor = Σ (subtotal − quantity × purchase_cost_snapshot)` untuk
-  transaksi `COMPLETED`.
+- `laba kotor = Σ (base_quantity × purchase_cost_snapshot)` untuk
+  transaksi `COMPLETED`; `purchase_cost_snapshot` adalah HPP per satuan
+  dasar.
 
 ### Waktu
 - Semua waktu disimpan sebagai `timestamptz(6)` (UTC di database).
@@ -365,6 +403,11 @@ terhapus secara tidak sengaja.
   (`stock_quantity >= quantity`) di dalam transaksi database, sehingga dua
   checkout bersamaan tidak dapat membuat stok negatif.
 - Setiap perubahan stok wajib menulis satu baris `stock_movements`.
+- Semua saldo (`products.stock_quantity`, `product_stocks`,
+  `stock_movements`, `stock_transfer_items.quantity`) dan `sale_items.
+  base_quantity` disimpan dalam **satuan dasar** produk. Input dalam
+  satuan bertingkat (`product_units`) selalu dikonversi ke satuan dasar
+  sebelum penulisan; hasil konversi harus tepat dalam 3 desimal.
 
 ### Void
 - Hanya `OWNER` dan `MANAGER` yang dapat membatalkan.

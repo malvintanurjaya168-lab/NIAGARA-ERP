@@ -96,12 +96,19 @@ Last updated: 26 November 2026
   (4/1/4 rows), post-checks passed; invariant restored to 0 mismatches,
   global counts unchanged (219 sales, 610 movements, 47 stocks).
 - [x] Customer & supplier management (Step 4A): unified
-  `BusinessPartner`/`PartnerType` schema + additive migration file
-  (not yet applied), `partners.view`/`partners.manage` RBAC,
+  `BusinessPartner`/`PartnerType` schema + migration applied to live
+  Supabase, `partners.view`/`partners.manage` RBAC,
   `src/lib/queries/partners.ts` + `src/lib/actions/partners.ts`,
-  `/partners` "Mitra Usaha" UI with filters/detail/activate-deactivate,
-  146 Vitest + tsc/lint/build green.
-- [ ] Apply migration `20261126000000_add_business_partners` to Supabase
+  `/partners` "Mitra Usaha" UI with filters/detail/activate-deactivate;
+  RBAC smoke test passed for all 5 roles.
+- [x] Tiered units / satuan bertingkat (Step 4B): `ProductUnit` model +
+  `sale_items.base_quantity`/`conversion_factor_snapshot` +
+  `stock_transfer_items` unit snapshot columns, `src/lib/units.ts`
+  Decimal conversion helpers, unit-aware checkout/adjust/transfer with
+  base-unit balances and historical snapshots, product form unit editor,
+  POS unit selector, 174 Vitest + tsc/lint/build green. Migration file
+  `20261126000001_add_tiered_units` created, **not yet applied**.
+- [ ] Apply migration `20261126000001_add_tiered_units` to Supabase
   (requires explicit approval).
 - [ ] Warehouse-scoped stock views/reports.
 

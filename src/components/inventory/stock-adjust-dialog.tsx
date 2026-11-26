@@ -31,12 +31,19 @@ import { formatQuantity } from "@/lib/format";
 import type { ActionResult } from "@/lib/errors";
 import type { ProductWarehouseStock } from "@/lib/queries/warehouses";
 
+interface StockAdjustUnit {
+  id: string;
+  unit: string;
+  conversionFactor: number;
+}
+
 interface StockAdjustDialogProps {
   productId: string;
   productName: string;
   unit: string;
   stock: number;
   warehouses: ProductWarehouseStock[];
+  units?: StockAdjustUnit[];
 }
 
 const TYPES = [
@@ -51,10 +58,13 @@ export function StockAdjustDialog({
   unit,
   stock,
   warehouses,
+  units = [],
 }: StockAdjustDialogProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [movementType, setMovementType] = useState("STOCK_IN");
+  const [unitId, setUnitId] = useState("base");
+  const activeUnits = units.filter((entry) => entry.id);
   const defaultWarehouse =
     warehouses.find((warehouse) => warehouse.isDefault) ?? warehouses[0];
   const [warehouseId, setWarehouseId] = useState(
@@ -118,6 +128,35 @@ export function StockAdjustDialog({
         <form action={formAction} className="space-y-4">
           <input type="hidden" name="productId" value={productId} />
           <input type="hidden" name="warehouseId" value={warehouseId} />
+          <input
+            type="hidden"
+            name="unitId"
+            value={unitId === "base" ? "" : unitId}
+          />
+
+          {activeUnits.length > 0 ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="adjustUnit">Satuan Input</Label>
+              <Select value={unitId} onValueChange={setUnitId}>
+                <SelectTrigger id="adjustUnit" className="w-full">
+                  <SelectValue placeholder="Pilih satuan" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="base">
+                    {unit} (satuan dasar)
+                  </SelectItem>
+                  {activeUnits.map((entry) => (
+                    <SelectItem key={entry.id} value={entry.id}>
+                      {entry.unit} — 1 = {formatQuantity(entry.conversionFactor)} {unit}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[10.5px] text-muted-foreground">
+                Stok dicatat dalam satuan dasar ({unit}).
+              </p>
+            </div>
+          ) : null}
 
           {warehouses.length > 1 ? (
             <div className="space-y-1.5">
@@ -194,7 +233,10 @@ export function StockAdjustDialog({
                 aria-invalid={Boolean(errors?.quantity)}
               />
               <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground">
-                {unit}
+                {unitId === "base"
+                  ? unit
+                  : activeUnits.find((entry) => entry.id === unitId)?.unit ??
+                    unit}
               </span>
             </div>
             <p className="text-[10.5px] text-muted-foreground">{helper}</p>

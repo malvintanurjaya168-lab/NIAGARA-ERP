@@ -9,6 +9,7 @@ import { requireActionUser } from "@/lib/auth-guards";
 import {
   makeProduct,
   makeProductStock,
+  makeProductUnit,
   makeStockTransfer,
   makeStockTransferItem,
   makeWarehouse,
@@ -49,6 +50,7 @@ const WH_B = "77777777-7777-4777-8777-777777777777";
 const PROD = "44444444-4444-4444-8444-444444444444";
 const PROD2 = "44444444-4444-4444-8444-444444444445";
 const T1 = "88888888-8888-4888-8888-888888888888";
+const UNIT_PAK = "66666666-6666-4666-8666-666666666661";
 
 function fd(entries: Record<string, string>): FormData {
   const data = new FormData();
@@ -118,6 +120,15 @@ function seed() {
         productId: PROD2,
         warehouseId: WH,
         quantity: new Prisma.Decimal(5),
+      }),
+    ],
+    productUnits: [
+      makeProductUnit({
+        id: UNIT_PAK,
+        companyId: "co-a",
+        productId: PROD,
+        unit: "pak",
+        conversionFactor: new Prisma.Decimal(6),
       }),
     ],
   });
@@ -211,6 +222,40 @@ describe("createTransferAction", () => {
       }),
     );
     expect(result.ok).toBe(false);
+  });
+
+  it("stores base-unit quantity with entered-unit snapshot", async () => {
+    const result = await createTransferAction(
+      undefined,
+      createFd({
+        items: JSON.stringify([
+          { productId: PROD, quantity: 2, unitId: UNIT_PAK },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(true);
+    const item = stockTransferItemRows[0];
+    // 2 pak x 6 = 12 base units stored; entered values kept descriptively.
+    expect(item?.quantity.toString()).toBe("12");
+    expect(item?.unitSnapshot).toBe("pak");
+    expect(item?.enteredQuantity?.toString()).toBe("2");
+  });
+
+  it("rejects unknown unit ids", async () => {
+    const result = await createTransferAction(
+      undefined,
+      createFd({
+        items: JSON.stringify([
+          {
+            productId: PROD,
+            quantity: 1,
+            unitId: "99999999-9999-4999-8999-999999999999",
+          },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(stockTransferRows).toHaveLength(0);
   });
 });
 

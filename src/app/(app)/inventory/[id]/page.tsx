@@ -86,6 +86,7 @@ export default async function ProductDetailPage({
                   unit={product.unit}
                   stock={product.stockQuantity}
                   warehouses={warehouseStocks}
+                  units={product.units.filter((entry) => entry.isActive)}
                 />
               </>
             ) : null}
@@ -135,7 +136,16 @@ export default async function ProductDetailPage({
             <InfoRow label="Kategori">
               {product.category?.name ?? "Tanpa kategori"}
             </InfoRow>
-            <InfoRow label="Satuan">{product.unit}</InfoRow>
+            <InfoRow label="Satuan">{product.unit} (dasar)</InfoRow>
+            {product.units.map((entry) => (
+                <InfoRow key={entry.id} label={`1 ${entry.unit}`}>
+                  {formatQuantity(entry.conversionFactor)} {product.unit}
+                  {entry.sellingPriceOverride !== null
+                    ? ` · jual ${formatIDR(entry.sellingPriceOverride)}`
+                    : ""}
+                  {!entry.isActive ? " · nonaktif" : ""}
+                </InfoRow>
+              ))}
             <InfoRow label="Harga Beli (HPP)">
               {formatIDR(product.purchasePrice)}
             </InfoRow>

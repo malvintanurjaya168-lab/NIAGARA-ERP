@@ -8,6 +8,12 @@ import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { formatQuantity } from "@/lib/format";
 import { applyStockDelta } from "@/lib/stock";
+import {
+  normalizeUnitLabel,
+  resolveUnit,
+  toBaseQuantity,
+  type UnitLike,
+} from "@/lib/units";
 
 const money = z.coerce
   .number()
@@ -31,6 +37,100 @@ const optionalText = z.preprocess(
   (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
   z.string().trim().max(500, "Maksimal 500 karakter.").optional(),
 );
+
+const unitRowSchema = z.object({
+  id: z.string().uuid().optional(),
+  unit: z
+    .string()
+    .trim()
+    .min(1, "Nama satuan wajib diisi.")
+    .max(20, "Nama satuan maksimal 20 karakter."),
+  conversionFactor: z.coerce
+    .number()
+    .positive("Faktor konversi harus lebih dari 0.")
+    .max(1_000_000, "Faktor konversi terlalu besar."),
+  sellingPriceOverride: z.preprocess(
+    (value) =>
+      value === null || value === undefined || value === ""
+        ? undefined
+        : value,
+    z.coerce
+      .number()
+      .min(0, "Harga jual tidak boleh negatif.")
+      .max(1_000_000_000_000, "Harga jual terlalu besar.")
+      .optional(),
+  ),
+  isActive: z.preprocess(
+    (value) => value !== false && value !== "false" && value !== 0,
+    z.boolean(),
+  ),
+  sortOrder: z.coerce.number().int().min(0).max(1000).default(0),
+});
+
+const unitsPayloadSchema = z.array(unitRowSchema).max(20, "Maksimal 20 satuan tambahan.");
+
+function parseUnitsPayload(raw: FormDataEntryValue | null) {
+  if (raw === null || raw === "") return { ok: true as const, units: [] as z.infer<typeof unitRowSchema>[] };
+  let json: unknown;
+  try {
+    json = JSON.parse(String(raw));
+  } catch {
+    return {
+      ok: false as const,
+      error: "Data satuan bertingkat tidak valid.",
+      fieldErrors: { units: ["Format data satuan tidak valid."] },
+    };
+  }
+  const parsed = unitsPayloadSchema.safeParse(json);
+  if (!parsed.success) {
+    const flattened = parsed.error.flatten();
+    return {
+      ok: false as const,
+      error: "Periksa kembali data satuan.",
+      fieldErrors: { units: [flattened.formErrors[0] ?? "Data satuan tidak valid."] },
+    };
+  }
+  return { ok: true as const, units: parsed.data };
+}
+
+/**
+ * Validate tiered-unit rows against the base unit label. Returns an
+ * ActionResult on failure or the cleaned rows on success.
+ */
+function validateUnitRows(
+  rows: z.infer<typeof unitRowSchema>[],
+  baseUnitLabel: string,
+): { ok: true; rows: z.infer<typeof unitRowSchema>[] } | { ok: false; result: ActionResult } {
+  const baseNormalized = normalizeUnitLabel(baseUnitLabel);
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const normalized = normalizeUnitLabel(row.unit);
+    if (normalized === baseNormalized) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          error: `Satuan "${row.unit}" sama dengan satuan dasar produk.`,
+          code: "VALIDATION",
+          fieldErrors: { units: [`Satuan tidak boleh sama dengan satuan dasar (${baseUnitLabel}).`] },
+        },
+      };
+    }
+    if (seen.has(normalized)) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          error: `Satuan "${row.unit}" duplikat.`,
+          code: "VALIDATION",
+          fieldErrors: { units: [`Satuan "${row.unit}" ditulis lebih dari sekali.`] },
+        },
+      };
+    }
+    seen.add(normalized);
+  }
+  return { ok: true, rows };
+}
 
 const productSchema = z.object({
   name: z
@@ -74,6 +174,14 @@ const adjustSchema = z
     ),
     movementType: z.enum(["STOCK_IN", "STOCK_OUT", "ADJUSTMENT"]),
     quantity: quantity,
+    unitId: z.preprocess(
+      (value) =>
+        value === null ||
+        (typeof value === "string" && (value.trim() === "" || value === "base" || value === "none"))
+          ? undefined
+          : value,
+      z.string().uuid("Satuan tidak valid.").optional(),
+    ),
     reason: z
       .string()
       .trim()
@@ -113,6 +221,63 @@ function validationError(error: z.ZodError): ActionResult {
   };
 }
 
+async function syncProductUnits(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  productId: string,
+  rows: z.infer<typeof unitRowSchema>[],
+) {
+  const existing = await tx.productUnit.findMany({
+    where: { companyId, productId },
+    select: { id: true },
+  });
+  const submittedIds = new Set(
+    rows.map((row) => row.id).filter((id): id is string => Boolean(id)),
+  );
+
+  // Rows absent from the payload are deactivated (never hard-deleted).
+  const toDeactivate = existing
+    .map((row) => row.id)
+    .filter((id) => !submittedIds.has(id));
+  if (toDeactivate.length > 0) {
+    await tx.productUnit.updateMany({
+      where: { companyId, productId, id: { in: toDeactivate } },
+      data: { isActive: false },
+    });
+  }
+
+  const existingIds = new Set(existing.map((row) => row.id));
+  for (const [index, row] of rows.entries()) {
+    const data = {
+      companyId,
+      productId,
+      unit: row.unit,
+      conversionFactor: new Prisma.Decimal(row.conversionFactor),
+      sellingPriceOverride:
+        row.sellingPriceOverride === undefined
+          ? null
+          : new Prisma.Decimal(row.sellingPriceOverride),
+      isActive: row.isActive,
+      sortOrder: row.sortOrder || index,
+    };
+    // Only trust ids that belong to this product — never update foreign rows.
+    if (row.id && existingIds.has(row.id)) {
+      await tx.productUnit.update({
+        where: { id: row.id },
+        data: {
+          unit: data.unit,
+          conversionFactor: data.conversionFactor,
+          sellingPriceOverride: data.sellingPriceOverride,
+          isActive: data.isActive,
+          sortOrder: data.sortOrder,
+        },
+      });
+    } else {
+      await tx.productUnit.create({ data });
+    }
+  }
+}
+
 async function assertCategory(companyId: string, categoryId: string) {
   const category = await prisma.category.findFirst({
     where: { id: categoryId, companyId },
@@ -146,11 +311,23 @@ export async function createProductAction(
       minimumStock: formData.get("minimumStock"),
       stockQuantity: formData.get("stockQuantity"),
       isActive: formData.get("isActive"),
+      unitsJson: formData.get("unitsJson"),
     });
 
     if (!parsed.success) return validationError(parsed.error);
 
     const data = parsed.data;
+    const unitsPayload = parseUnitsPayload(formData.get("unitsJson"));
+    if (!unitsPayload.ok) {
+      return {
+        ok: false,
+        error: unitsPayload.error,
+        code: "VALIDATION",
+        fieldErrors: unitsPayload.fieldErrors,
+      };
+    }
+    const unitCheck = validateUnitRows(unitsPayload.units, data.unit);
+    if (!unitCheck.ok) return unitCheck.result;
     if (data.categoryId) await assertCategory(user.companyId, data.categoryId);
 
     const duplicate = await prisma.product.findFirst({
@@ -221,6 +398,8 @@ export async function createProductAction(
         });
       }
 
+      await syncProductUnits(tx, user.companyId, created.id, unitCheck.rows);
+
       return created;
     });
 
@@ -251,17 +430,56 @@ export async function updateProductAction(
       sellingPrice: formData.get("sellingPrice"),
       minimumStock: formData.get("minimumStock"),
       isActive: formData.get("isActive"),
+      unitsJson: formData.get("unitsJson"),
     });
 
     if (!parsed.success) return validationError(parsed.error);
 
     const data = parsed.data;
+    const unitsPayload = parseUnitsPayload(formData.get("unitsJson"));
+    if (!unitsPayload.ok) {
+      return {
+        ok: false,
+        error: unitsPayload.error,
+        code: "VALIDATION",
+        fieldErrors: unitsPayload.fieldErrors,
+      };
+    }
+    const unitCheck = validateUnitRows(unitsPayload.units, data.unit);
+    if (!unitCheck.ok) return unitCheck.result;
+
     const existing = await prisma.product.findFirst({
       where: { id: data.productId, companyId: user.companyId },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        unit: true,
+        stockQuantity: true,
+        _count: { select: { saleItems: true, stockMovements: true } },
+      },
     });
     if (!existing) {
       throw new ActionError("Produk tidak ditemukan.", "NOT_FOUND");
+    }
+
+    // Base unit is an established attribute: changing it is only safe when
+    // the product has no stock and no transaction history.
+    if (data.unit !== existing.unit) {
+      const hasHistory =
+        !existing.stockQuantity.isZero() ||
+        existing._count.saleItems > 0 ||
+        existing._count.stockMovements > 0;
+      if (hasHistory) {
+        return {
+          ok: false,
+          error:
+            "Satuan dasar tidak dapat diubah karena produk sudah memiliki stok atau riwayat transaksi.",
+          code: "CONFLICT",
+          fieldErrors: {
+            unit: ["Satuan dasar terkunci setelah produk memiliki stok atau transaksi."],
+          },
+        };
+      }
     }
 
     if (data.categoryId) await assertCategory(user.companyId, data.categoryId);
@@ -283,18 +501,21 @@ export async function updateProductAction(
       };
     }
 
-    await prisma.product.update({
-      where: { id: data.productId },
-      data: {
-        name: data.name,
-        sku: data.sku,
-        categoryId: data.categoryId ?? null,
-        unit: data.unit,
-        purchasePrice: new Prisma.Decimal(data.purchasePrice),
-        sellingPrice: new Prisma.Decimal(data.sellingPrice),
-        minimumStock: new Prisma.Decimal(data.minimumStock),
-        isActive: data.isActive,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.product.update({
+        where: { id: data.productId },
+        data: {
+          name: data.name,
+          sku: data.sku,
+          categoryId: data.categoryId ?? null,
+          unit: data.unit,
+          purchasePrice: new Prisma.Decimal(data.purchasePrice),
+          sellingPrice: new Prisma.Decimal(data.sellingPrice),
+          minimumStock: new Prisma.Decimal(data.minimumStock),
+          isActive: data.isActive,
+        },
+      });
+      await syncProductUnits(tx, user.companyId, data.productId, unitCheck.rows);
     });
 
     revalidateInventory(data.productId);
@@ -315,22 +536,56 @@ export async function adjustStockAction(
       warehouseId: formData.get("warehouseId"),
       movementType: formData.get("movementType"),
       quantity: formData.get("quantity"),
+      unitId: formData.get("unitId"),
       reason: formData.get("reason"),
     });
 
     if (!parsed.success) return validationError(parsed.error);
 
     const data = parsed.data;
-    const amount = new Prisma.Decimal(data.quantity);
+    const entered = new Prisma.Decimal(data.quantity);
 
     const result = await prisma.$transaction(async (tx) => {
       const product = await tx.product.findFirst({
         where: { id: data.productId, companyId: user.companyId },
-        select: { id: true, name: true, unit: true },
+        select: {
+          id: true,
+          name: true,
+          unit: true,
+          productUnits: {
+            where: { isActive: true },
+            select: {
+              id: true,
+              unit: true,
+              conversionFactor: true,
+              sellingPriceOverride: true,
+              isActive: true,
+              sortOrder: true,
+            },
+          },
+        },
       });
       if (!product) {
         throw new ActionError("Produk tidak ditemukan.", "NOT_FOUND");
       }
+
+      const resolved = resolveUnit(
+        product.unit,
+        product.productUnits as UnitLike[],
+        data.unitId,
+      );
+      if (!resolved) {
+        throw new ActionError("Satuan tidak ditemukan atau sudah nonaktif.", "NOT_FOUND");
+      }
+
+      const baseAmount = toBaseQuantity(entered, resolved.factor);
+      if (baseAmount === null) {
+        throw new ActionError(
+          "Jumlah tidak dapat dikonversi tepat ke satuan dasar (maksimal 3 angka desimal).",
+          "VALIDATION",
+        );
+      }
+      const amount = baseAmount;
 
       const warehouse = await tx.warehouse.findFirst({
         where: data.warehouseId

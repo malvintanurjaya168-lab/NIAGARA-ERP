@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { todayKey } from "@/lib/periods";
+import { resolveUnit, toBaseQuantity, type UnitLike } from "@/lib/units";
 
 const transferItemSchema = z.object({
   productId: z.string().uuid("Produk tidak valid."),
@@ -14,6 +15,15 @@ const transferItemSchema = z.object({
     .number()
     .positive("Jumlah harus lebih dari 0.")
     .max(1_000_000, "Jumlah terlalu besar."),
+  unitId: z.preprocess(
+    (value) =>
+      value === null ||
+      (typeof value === "string" &&
+        (value.trim() === "" || value === "base" || value === "none"))
+        ? undefined
+        : value,
+    z.string().uuid("Satuan tidak valid.").optional(),
+  ),
 });
 
 const createSchema = z.object({
@@ -165,19 +175,20 @@ export async function createTransferAction(
 
     const data = parsed.data;
 
-    // Merge duplicate product lines by summing quantities.
-    const merged = new Map<string, Prisma.Decimal>();
+    // Merge duplicate product+unit lines, then resolve units to base
+    // quantities. All stored quantities remain in base units.
+    const merged = new Map<string, { productId: string; unitId?: string; quantity: Prisma.Decimal }>();
     for (const item of data.items) {
       const qty = new Prisma.Decimal(item.quantity);
-      merged.set(
-        item.productId,
-        (merged.get(item.productId) ?? new Prisma.Decimal(0)).add(qty),
-      );
+      const key = `${item.productId}|${item.unitId ?? ""}`;
+      const existing = merged.get(key);
+      if (existing) {
+        existing.quantity = existing.quantity.add(qty);
+      } else {
+        merged.set(key, { productId: item.productId, unitId: item.unitId, quantity: qty });
+      }
     }
-    const lines = [...merged.entries()].map(([productId, quantity]) => ({
-      productId,
-      quantity,
-    }));
+    const rawLines = [...merged.values()];
 
     let transfer: { id: string; transferNumber: string } | null = null;
 
@@ -195,16 +206,48 @@ export async function createTransferAction(
             where: {
               companyId: user.companyId,
               isActive: true,
-              id: { in: lines.map((line) => line.productId) },
+              id: { in: rawLines.map((line) => line.productId) },
             },
-            select: { id: true },
+            select: {
+              id: true,
+              unit: true,
+              productUnits: {
+                where: { isActive: true },
+                select: {
+                  id: true,
+                  unit: true,
+                  conversionFactor: true,
+                  sellingPriceOverride: true,
+                  isActive: true,
+                  sortOrder: true,
+                },
+              },
+            },
           });
-          if (products.length !== lines.length) {
+          if (products.length !== new Set(rawLines.map((l) => l.productId)).size) {
             throw new ActionError(
               "Salah satu produk tidak ditemukan atau sudah nonaktif.",
               "NOT_FOUND",
             );
           }
+          const productMap = new Map(products.map((p) => [p.id, p]));
+
+          const lines = rawLines.map((line) => {
+            const product = productMap.get(line.productId);
+            const unit = product
+              ? resolveUnit(product.unit, product.productUnits as UnitLike[], line.unitId)
+              : null;
+            const baseQuantity = unit ? toBaseQuantity(line.quantity, unit.factor) : null;
+            if (!unit || baseQuantity === null) {
+              throw new ActionError(
+                baseQuantity === null && unit
+                  ? "Jumlah tidak dapat dikonversi tepat ke satuan dasar."
+                  : "Satuan tidak ditemukan atau sudah nonaktif.",
+                "VALIDATION",
+              );
+            }
+            return { ...line, unit, baseQuantity };
+          });
 
           const transferNumber = await nextTransferNumber(tx, user.companyId);
 
@@ -221,7 +264,9 @@ export async function createTransferAction(
                 create: lines.map((line) => ({
                   companyId: user.companyId,
                   productId: line.productId,
-                  quantity: line.quantity,
+                  quantity: line.baseQuantity,
+                  unitSnapshot: line.unit.label,
+                  enteredQuantity: line.quantity,
                 })),
               },
             },

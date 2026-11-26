@@ -1,10 +1,10 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Info } from "lucide-react";
+import { Info, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,8 +22,17 @@ import {
   updateProductAction,
 } from "@/lib/actions/inventory";
 import { UNITS } from "@/lib/constants";
-import type { CategoryOption } from "@/lib/queries/inventory";
+import { formatIDR, formatQuantity } from "@/lib/format";
+import type { CategoryOption, ProductUnitInfo } from "@/lib/queries/inventory";
 import type { ActionResult } from "@/lib/errors";
+
+export interface ProductFormUnit {
+  id?: string;
+  unit: string;
+  conversionFactor: string;
+  sellingPriceOverride: string;
+  isActive: boolean;
+}
 
 export interface ProductFormValues {
   id: string;
@@ -36,6 +45,7 @@ export interface ProductFormValues {
   stockQuantity: number;
   minimumStock: number;
   isActive: boolean;
+  units?: ProductUnitInfo[];
 }
 
 interface ProductFormProps {
@@ -65,6 +75,58 @@ export function ProductForm({ categories, product }: ProductFormProps) {
   }, [state, router]);
 
   const errors = state && !state.ok ? state.fieldErrors : undefined;
+
+  const [unitRows, setUnitRows] = useState<ProductFormUnit[]>(() =>
+    (product?.units ?? []).map((unit) => ({
+      id: unit.id,
+      unit: unit.unit,
+      conversionFactor: String(unit.conversionFactor),
+      sellingPriceOverride:
+        unit.sellingPriceOverride === null
+          ? ""
+          : String(unit.sellingPriceOverride),
+      isActive: unit.isActive,
+    })),
+  );
+  const [baseUnit, setBaseUnit] = useState(product?.unit ?? "pcs");
+  const [sellingPrice, setSellingPrice] = useState(
+    product?.sellingPrice !== undefined ? String(product.sellingPrice) : "",
+  );
+
+  const unitsJson = useMemo(
+    () =>
+      JSON.stringify(
+        unitRows.map((row, index) => ({
+          ...(row.id ? { id: row.id } : {}),
+          unit: row.unit,
+          conversionFactor: row.conversionFactor === "" ? 0 : Number(row.conversionFactor),
+          ...(row.sellingPriceOverride.trim() !== ""
+            ? { sellingPriceOverride: Number(row.sellingPriceOverride) }
+            : {}),
+          isActive: row.isActive,
+          sortOrder: index,
+        })),
+      ),
+    [unitRows],
+  );
+
+  function updateUnitRow(index: number, patch: Partial<ProductFormUnit>) {
+    setUnitRows((rows) =>
+      rows.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+    );
+  }
+
+  function removeUnitRow(index: number) {
+    setUnitRows((rows) => rows.filter((_, i) => i !== index));
+  }
+
+  const baseFactorPreview = (factorText: string) => {
+    const factor = Number(factorText);
+    const price = Number(sellingPrice);
+    if (!Number.isFinite(factor) || factor <= 0) return null;
+    if (!Number.isFinite(price) || price <= 0) return null;
+    return { base: factor, price: Math.round(price * factor * 100) / 100 };
+  };
 
   return (
     <form action={formAction} className="space-y-5">
@@ -112,11 +174,12 @@ export function ProductForm({ categories, product }: ProductFormProps) {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="unit">Satuan</Label>
+          <Label htmlFor="unit">Satuan Dasar</Label>
           <Input
             id="unit"
             name="unit"
             defaultValue={product?.unit ?? "pcs"}
+            onChange={(event) => setBaseUnit(event.target.value)}
             list="unit-options"
             placeholder="pcs"
             maxLength={20}
@@ -205,6 +268,7 @@ export function ProductForm({ categories, product }: ProductFormProps) {
               min="0"
               step="0.01"
               defaultValue={product?.sellingPrice ?? ""}
+              onChange={(event) => setSellingPrice(event.target.value)}
               placeholder="0"
               className="pl-9"
               required
@@ -235,6 +299,142 @@ export function ProductForm({ categories, product }: ProductFormProps) {
             <FieldError messages={errors?.stockQuantity} />
           </div>
         ) : null}
+      </div>
+
+      <input type="hidden" name="unitsJson" value={unitsJson} />
+
+      <div className="rounded-xl border border-border/80">
+        <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
+          <div>
+            <p className="text-[13px] font-semibold">Satuan Bertingkat</p>
+            <p className="text-[10.5px] text-muted-foreground">
+              Satuan tambahan di luar satuan dasar ({baseUnit || "…"}). 1{" "}
+              {`satuan`} = faktor × satuan dasar. Stok selalu dicatat dalam
+              satuan dasar.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={() =>
+              setUnitRows((rows) => [
+                ...rows,
+                {
+                  unit: "",
+                  conversionFactor: "",
+                  sellingPriceOverride: "",
+                  isActive: true,
+                },
+              ])
+            }
+          >
+            <Plus className="size-3.5" />
+            Tambah Satuan
+          </Button>
+        </div>
+
+        {unitRows.length === 0 ? (
+          <p className="px-4 py-4 text-[11.5px] text-muted-foreground">
+            Belum ada satuan tambahan. Produk hanya dijual dalam satuan dasar.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border/60">
+            {unitRows.map((row, index) => {
+              const preview = baseFactorPreview(row.conversionFactor);
+              return (
+                <li
+                  key={row.id ?? `new-${index}`}
+                  className="grid gap-2 px-4 py-3 sm:grid-cols-[1fr_110px_140px_auto] sm:items-end"
+                >
+                  <div className="space-y-1">
+                    <Label className="text-[10.5px]">Nama Satuan</Label>
+                    <Input
+                      value={row.unit}
+                      onChange={(event) =>
+                        updateUnitRow(index, { unit: event.target.value })
+                      }
+                      placeholder="Contoh: karton"
+                      maxLength={20}
+                      className="h-8 text-[12px]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10.5px]">
+                      Faktor (= {baseUnit || "satuan dasar"})
+                    </Label>
+                    <Input
+                      value={row.conversionFactor}
+                      onChange={(event) =>
+                        updateUnitRow(index, {
+                          conversionFactor: event.target.value,
+                        })
+                      }
+                      type="number"
+                      min="0"
+                      step="0.000001"
+                      placeholder="12"
+                      className="h-8 text-[12px]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10.5px]">
+                      Harga Jual Override (opsional)
+                    </Label>
+                    <Input
+                      value={row.sellingPriceOverride}
+                      onChange={(event) =>
+                        updateUnitRow(index, {
+                          sellingPriceOverride: event.target.value,
+                        })
+                      }
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder={
+                        preview
+                          ? formatIDR(preview.price)
+                          : "Otomatis"
+                      }
+                      className="h-8 text-[12px]"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 sm:pb-1">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={row.isActive}
+                        onChange={(event) =>
+                          updateUnitRow(index, {
+                            isActive: event.target.checked,
+                          })
+                        }
+                        className="size-3 accent-primary"
+                      />
+                      Aktif
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => removeUnitRow(index)}
+                      className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-destructive"
+                      aria-label="Hapus satuan"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                  {preview ? (
+                    <p className="text-[10px] text-muted-foreground sm:col-span-4">
+                      1 {row.unit || "satuan"} = {formatQuantity(preview.base, baseUnit || "")} ·
+                      estimasi harga jual {formatIDR(preview.price)}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <FieldError messages={errors?.units} />
       </div>
 
       <label className="flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2">

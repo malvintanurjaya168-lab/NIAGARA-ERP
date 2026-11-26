@@ -1,6 +1,6 @@
 # PROJECT STATUS — NIAGARA ERP Phase 1
 
-Last updated: 26 November 2026 (Step 4A)
+Last updated: 26 November 2026 (Step 4B)
 
 ## Overall status
 
@@ -216,12 +216,12 @@ Routes: `/`, `/login`, `/accounts`, `/dashboard`, `/inventory`, `/inventory/[id]
   Utama`; affected-row assertions 4/1/4 and in-transaction post-checks
   all passed. Post-repair: invariant 0 mismatches, 0 negatives, global
   counts unchanged (219 sales, 610 movements, 47 product_stocks).
-- **Step 4A — customer & supplier management (code done, migration pending
-  approval):**
+- **Step 4A — customer & supplier management (COMPLETE, live):**
   - Unified `BusinessPartner` model + `PartnerType` enum
     (`CUSTOMER`/`SUPPLIER`/`BOTH`) in `prisma/schema.prisma`; additive
-    migration `20261126000000_add_business_partners` created but **not
-    applied** to Supabase — awaiting explicit approval.
+    migration `20261126000000_add_business_partners` **applied to live
+    Supabase** (all 4 migrations applied; enum, table, indexes, FK
+    verified; table initially empty; existing data intact).
   - Permissions `partners.view` / `partners.manage` (OWNER, MANAGER:
     both; FINANCE: view; INVENTORY_STAFF, CASHIER: none).
   - `src/lib/queries/partners.ts` (list with kind/status/search filters,
@@ -234,9 +234,64 @@ Routes: `/`, `/login`, `/accounts`, `/dashboard`, `/inventory`, `/inventory/[id]
     confirmation; nav entry added.
   - Tests: 146 Vitest pass; `prisma validate`, `tsc`, `lint`, and
     `npm run build` all pass (`/partners` route generated).
-- **Pending:** apply partner migration to Supabase (on approval), POS
-  customer linkage, supplier purchase history, AR/AP, warehouse-scoped
-  reports, FIFO/weighted-average costing.
+  - Live RBAC smoke test passed for all 5 roles (OWNER/MANAGER manage,
+    FINANCE view-only, INVENTORY_STAFF/CASHIER redirected to
+    `/unauthorized`); zero DB writes.
+- **Step 4B — tiered units / satuan bertingkat (code done, migration
+  pending approval):**
+  - `ProductUnit` model in `prisma/schema.prisma`: per-product alternate
+    units with `conversionFactor` (base units per 1 unit,
+    `Decimal(18,6)`, CHECK > 0), optional `sellingPriceOverride`
+    (`Decimal(18,2)`), `isActive`, `sortOrder`; composite
+    `(company_id, product_id)` FK; unique unit label per product
+    (case-insensitive via `lower(unit)` index); units deactivated, never
+    deleted; no base-unit row (implicit factor 1).
+  - `sale_items` gains `base_quantity` (`Decimal(18,3)`) and
+    `conversion_factor_snapshot` (`Decimal(18,6)`, default 1) —
+    historical integrity preserved when factors change later.
+    `stock_transfer_items` gains descriptive `unit_snapshot` +
+    `entered_quantity` (base `quantity` unchanged).
+  - `src/lib/units.ts`: Decimal helpers — `toBaseQuantity` (rejects
+    results beyond 3 decimals, never rounds), `fromBaseQuantity`,
+    `resolveUnit`, `effectiveSellingPrice` (override else
+    `sellingPrice × factor`, IDR 2dp ROUND_HALF_UP), label normalization.
+  - All balances stay in base units: `products.stock_quantity`,
+    `product_stocks`, `stock_movements`, `stock_transfer_items.quantity`,
+    `sale_items.base_quantity`. COGS now uses
+    `base_quantity × purchase_cost_snapshot` in reports, dashboard,
+    sale detail, and inventory queries.
+  - `checkoutAction` accepts `unitId` per line (merged by
+    product+unit), re-resolves units server-side, converts to base
+    quantities for stock checks and `applyStockDelta`, and snapshots
+    quantity/unit/factor/price per `SaleItem`. `voidSaleAction` restores
+    `baseQuantity`. Idempotency, overselling protection, and rollback
+    unchanged.
+  - `adjustStockAction` and `createTransferAction` accept `unitId`,
+    convert to base units before writing; transfer items keep entered
+    unit/quantity as descriptive snapshots.
+  - Product create/update sync `unitsJson` payload (max 20 units,
+    duplicate/case-insensitive validation, deactivate-missing semantics);
+    base unit change blocked once stock or transaction history exists.
+  - UI: product form "Satuan Bertingkat" editor with conversion/price
+    preview; POS cart keyed by product+unit with per-line unit selector
+    and base-equivalent stock display; stock-adjust dialog unit picker;
+    transfer form per-line unit selector; product detail shows unit
+    equivalents; sale/transfer detail show entered vs base quantities.
+  - RBAC: reuses `inventory.manage` for unit configuration and
+    `pos.use`/`transfers.*` for transactions — no new permissions.
+  - Migration `20261126000001_add_tiered_units` created (**not applied**)
+    — additive only: new table, new columns with backfill
+    (`base_quantity = quantity`, `conversion_factor_snapshot = 1`),
+    indexes, FKs, CHECK constraints.
+  - Tests: 174 Vitest pass (28 new covering conversion helpers,
+    precision rejection, price rounding, checkout/adjust/transfer unit
+    conversion, snapshots, void base-quantity restore, unit CRUD sync,
+    base-unit lock); `prisma validate`/`generate`, `tsc`, `lint`, and
+    `npm run build` all pass.
+- **Pending:** apply tiered-units migration to Supabase (on approval),
+  POS customer linkage, supplier purchase history, AR/AP,
+  warehouse-scoped reports, FIFO/weighted-average costing, purchase
+  price per unit (procurement workflow).
 
 ## Blocked / not verified
 

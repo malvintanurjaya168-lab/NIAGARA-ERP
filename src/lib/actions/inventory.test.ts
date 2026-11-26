@@ -3,14 +3,17 @@ import { Prisma } from "@/generated/prisma/client";
 import {
   adjustStockAction,
   createProductAction,
+  updateProductAction,
 } from "@/lib/actions/inventory";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
   makeProduct,
   makeProductStock,
+  makeProductUnit,
   makeWarehouse,
   productRows,
   productStockRows,
+  productUnitRows,
   resetInventoryRows,
   stockMovementRows,
   warehouseRows,
@@ -42,6 +45,7 @@ const USER = {
 const WH = "55555555-5555-4555-8555-555555555551";
 const WH2 = "55555555-5555-4555-8555-555555555552";
 const PROD = "44444444-4444-4444-8444-444444444444";
+const UNIT_PAK = "66666666-6666-4666-8666-666666666661";
 
 function fd(entries: Record<string, string>): FormData {
   const data = new FormData();
@@ -83,6 +87,15 @@ function seed() {
         productId: PROD,
         warehouseId: WH2,
         quantity: new Prisma.Decimal(4),
+      }),
+    ],
+    productUnits: [
+      makeProductUnit({
+        id: UNIT_PAK,
+        companyId: "co-a",
+        productId: PROD,
+        unit: "pak",
+        conversionFactor: new Prisma.Decimal(6),
       }),
     ],
   });
@@ -208,6 +221,66 @@ describe("adjustStockAction", () => {
     );
     expect(result.ok).toBe(false);
   });
+
+  it("converts alternate-unit input to base units", async () => {
+    const result = await adjustStockAction(
+      undefined,
+      fd({
+        productId: PROD,
+        warehouseId: WH2,
+        movementType: "STOCK_IN",
+        quantity: "2",
+        unitId: UNIT_PAK,
+        reason: "Terima 2 pak",
+      }),
+    );
+    expect(result.ok).toBe(true);
+    // 2 pak x 6 = 12 base units added to WH2 (had 4).
+    expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("16");
+    expect(productRows[0]?.stockQuantity.toString()).toBe("26");
+    const movement = stockMovementRows.at(-1);
+    expect(movement?.quantityDelta.toString()).toBe("12");
+  });
+
+  it("rejects alternate-unit input that exceeds base precision", async () => {
+    productUnitRows.push(
+      makeProductUnit({
+        id: "66666666-6666-4666-8666-666666666662",
+        companyId: "co-a",
+        productId: PROD,
+        unit: "ons",
+        conversionFactor: new Prisma.Decimal("0.3333"),
+      }),
+    );
+    const result = await adjustStockAction(
+      undefined,
+      fd({
+        productId: PROD,
+        warehouseId: WH2,
+        movementType: "STOCK_IN",
+        quantity: "1",
+        unitId: "66666666-6666-4666-8666-666666666662",
+        reason: "Presisi tidak cukup",
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(productStockRows.find((r) => r.id === "ps-2")?.quantity.toString()).toBe("4");
+  });
+
+  it("rejects unknown unit ids", async () => {
+    const result = await adjustStockAction(
+      undefined,
+      fd({
+        productId: PROD,
+        warehouseId: WH2,
+        movementType: "STOCK_IN",
+        quantity: "1",
+        unitId: "99999999-9999-4999-8999-999999999999",
+        reason: "Satuan tidak dikenal",
+      }),
+    );
+    expect(result.ok).toBe(false);
+  });
 });
 
 describe("createProductAction", () => {
@@ -236,5 +309,144 @@ describe("createProductAction", () => {
     const movement = stockMovementRows.at(-1);
     expect(movement?.warehouseId).toBe(WH);
     expect(movement?.movementType).toBe("STOCK_IN");
+  });
+
+  it("creates tiered units from unitsJson", async () => {
+    const result = await createProductAction(
+      undefined,
+      fd({
+        name: "Air Mineral",
+        sku: "AM-600",
+        categoryId: "",
+        unit: "botol",
+        purchasePrice: "1000",
+        sellingPrice: "1500",
+        minimumStock: "0",
+        stockQuantity: "0",
+        isActive: "on",
+        unitsJson: JSON.stringify([
+          {
+            unit: "pak",
+            conversionFactor: 6,
+            sellingPriceOverride: 8000,
+            isActive: true,
+            sortOrder: 0,
+          },
+          {
+            unit: "karton",
+            conversionFactor: 24,
+            isActive: true,
+            sortOrder: 1,
+          },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(true);
+    const created = productRows.find((row) => row.sku === "AM-600");
+    const units = productUnitRows.filter((row) => row.productId === created?.id);
+    expect(units).toHaveLength(2);
+    expect(units.find((u) => u.unit === "pak")?.conversionFactor.toString()).toBe("6");
+    expect(
+      units.find((u) => u.unit === "pak")?.sellingPriceOverride?.toString(),
+    ).toBe("8000");
+    expect(units.find((u) => u.unit === "karton")?.sellingPriceOverride).toBeNull();
+  });
+
+  it("rejects a tiered unit equal to the base unit", async () => {
+    const result = await createProductAction(
+      undefined,
+      fd({
+        name: "Produk Satuan Ganda",
+        sku: "DUP-1",
+        categoryId: "",
+        unit: "pcs",
+        purchasePrice: "1000",
+        sellingPrice: "1500",
+        minimumStock: "0",
+        stockQuantity: "0",
+        isActive: "on",
+        unitsJson: JSON.stringify([
+          { unit: "PCS", conversionFactor: 2, isActive: true, sortOrder: 0 },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(productRows.find((row) => row.sku === "DUP-1")).toBeUndefined();
+  });
+
+  it("rejects duplicate tiered unit labels case-insensitively", async () => {
+    const result = await createProductAction(
+      undefined,
+      fd({
+        name: "Produk Duplikat",
+        sku: "DUP-2",
+        categoryId: "",
+        unit: "pcs",
+        purchasePrice: "1000",
+        sellingPrice: "1500",
+        minimumStock: "0",
+        stockQuantity: "0",
+        isActive: "on",
+        unitsJson: JSON.stringify([
+          { unit: "Pak", conversionFactor: 6, isActive: true, sortOrder: 0 },
+          { unit: "pak", conversionFactor: 12, isActive: true, sortOrder: 1 },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe("updateProductAction units", () => {
+  function updateFd(overrides: Record<string, string> = {}): FormData {
+    return fd({
+      productId: PROD,
+      name: "Produk Satu",
+      sku: "SKU-1",
+      categoryId: "",
+      unit: "pcs",
+      purchasePrice: "1000",
+      sellingPrice: "1500",
+      minimumStock: "0",
+      isActive: "on",
+      unitsJson: "[]",
+      ...overrides,
+    });
+  }
+
+  it("deactivates units removed from the payload", async () => {
+    const result = await updateProductAction(undefined, updateFd());
+    expect(result.ok).toBe(true);
+    expect(productUnitRows.find((u) => u.id === UNIT_PAK)?.isActive).toBe(false);
+  });
+
+  it("keeps submitted units active and updates factors", async () => {
+    const result = await updateProductAction(
+      undefined,
+      updateFd({
+        unitsJson: JSON.stringify([
+          {
+            id: UNIT_PAK,
+            unit: "pak",
+            conversionFactor: 8,
+            isActive: true,
+            sortOrder: 0,
+          },
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(true);
+    const unit = productUnitRows.find((u) => u.id === UNIT_PAK);
+    expect(unit?.isActive).toBe(true);
+    expect(unit?.conversionFactor.toString()).toBe("8");
+  });
+
+  it("blocks base-unit changes once stock or history exists", async () => {
+    const result = await updateProductAction(
+      undefined,
+      updateFd({ unit: "botol" }),
+    );
+    expect(result.ok).toBe(false);
+    expect(productRows[0]?.unit).toBe("pcs");
   });
 });

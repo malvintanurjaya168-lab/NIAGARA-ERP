@@ -147,6 +147,10 @@ export interface SaleItemDetail {
   sku: string;
   unit: string;
   quantity: number;
+  baseQuantity: number;
+  conversionFactorSnapshot: number;
+  /** Current base-unit label of the product (locked once history exists). */
+  baseUnit: string;
   sellingPrice: number;
   purchaseCost: number;
   subtotal: number;
@@ -220,9 +224,12 @@ export async function getSaleDetail(
           skuSnapshot: true,
           unitSnapshot: true,
           quantity: true,
+          baseQuantity: true,
+          conversionFactorSnapshot: true,
           sellingPriceSnapshot: true,
           purchaseCostSnapshot: true,
           subtotal: true,
+          product: { select: { unit: true } },
         },
       },
     },
@@ -231,7 +238,7 @@ export async function getSaleDetail(
   if (!sale) return null;
 
   const cogs = sale.items.reduce(
-    (sum, item) => sum.add(item.purchaseCostSnapshot.mul(item.quantity)),
+    (sum, item) => sum.add(item.purchaseCostSnapshot.mul(item.baseQuantity)),
     new Prisma.Decimal(0),
   );
 
@@ -257,6 +264,9 @@ export async function getSaleDetail(
       sku: item.skuSnapshot,
       unit: item.unitSnapshot,
       quantity: Number(item.quantity),
+      baseQuantity: Number(item.baseQuantity),
+      conversionFactorSnapshot: Number(item.conversionFactorSnapshot),
+      baseUnit: item.product.unit,
       sellingPrice: Number(item.sellingPriceSnapshot),
       purchaseCost: Number(item.purchaseCostSnapshot),
       subtotal: Number(item.subtotal),

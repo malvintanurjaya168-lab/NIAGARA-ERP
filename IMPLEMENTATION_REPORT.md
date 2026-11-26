@@ -530,6 +530,57 @@ lain tidak disentuh.
   di POS, purchase order/receipt, histori transaksi mitra, AR/AP, jurnal
   akuntansi otomatis.
 
+## 9.10 Tiered Units / Satuan Bertingkat (Phase 4, langkah 4B)
+
+- Model `ProductUnit`: satuan tambahan per produk dengan
+  `conversion_factor` (`decimal(18,6)`, CHECK > 0 — jumlah satuan dasar
+  per 1 satuan), `selling_price_override` opsional (`decimal(18,2)`),
+  `is_active`, `sort_order`. FK komposit `(company_id, product_id)` →
+  `products(company_id, id)`; unique label per produk termasuk index
+  case-insensitive `lower(unit)`; satuan dinonaktifkan, tidak dihapus;
+  tidak ada baris untuk satuan dasar (implisit faktor 1).
+- `products.unit` menjadi satuan dasar yang terkunci: perubahan ditolak
+  begitu produk memiliki stok atau riwayat transaksi.
+- `sale_items` memperoleh `base_quantity` (`decimal(18,3)`) dan
+  `conversion_factor_snapshot` (`decimal(18,6)`, default 1); data lama
+  di-backfill `base_quantity = quantity`, faktor 1 — histori tetap akurat
+  walau faktor berubah kemudian. `stock_transfer_items` memperoleh
+  `unit_snapshot`/`entered_quantity` deskriptif (opsional).
+- `src/lib/units.ts`: helper Decimal — `toBaseQuantity` menolak hasil di
+  luar 3 desimal (tidak pernah membulatkan stok), `resolveUnit`,
+  `effectiveSellingPrice` (override, else `sellingPrice × factor`
+  dibulatkan HALF_UP 2 desimal), normalisasi label.
+- Semua saldo tetap dalam satuan dasar (`products.stock_quantity`,
+  `product_stocks`, `stock_movements`, `stock_transfer_items.quantity`,
+  `sale_items.base_quantity`); COGS = `base_quantity ×
+  purchase_cost_snapshot` di laporan, dashboard, detail sale, dan query
+  inventaris.
+- `checkoutAction` menerima `unitId` per baris (merge per produk+satuan),
+  me-resolve ulang satuan di server, mengonversi ke satuan dasar untuk
+  cek stok dan `applyStockDelta`, menyimpan snapshot lengkap per item;
+  idempotensi, anti-oversell, dan rollback tidak berubah. Void
+  mengembalikan `baseQuantity`.
+- `adjustStockAction` dan `createTransferAction` menerima `unitId`,
+  mengonversi ke satuan dasar sebelum menulis; item transfer menyimpan
+  satuan/jumlah input sebagai snapshot deskriptif.
+- Produk create/update menyinkronkan payload `unitsJson` (maks 20 satuan,
+  validasi duplikat case-insensitive, baris yang hilang dinonaktifkan).
+- UI: editor "Satuan Bertingkat" di form produk dengan pratinjau
+  konversi/harga; selector satuan per baris keranjang POS dengan
+  tampilan padanan satuan dasar; pemilih satuan di dialog penyesuaian
+  stok dan form transfer; detail produk menampilkan padanan satuan;
+  detail sale/transfer menampilkan jumlah input vs satuan dasar.
+- RBAC: konfigurasi satuan memakai `inventory.manage`; transaksi memakai
+  izin yang sudah ada (`pos.use`, `transfers.*`) — tanpa izin baru.
+- Migrasi `20261126000001_add_tiered_units` dibuat (**belum diterapkan**
+  ke Supabase — menunggu persetujuan): additive — tabel baru, kolom baru
+  + backfill, index, FK, CHECK; tidak menyentuh data existing.
+- Tes: 174 Vitest lulus (tambahan uji helper konversi, presisi, pembulatan
+  harga, konversi checkout/adjust/transfer, snapshot, restore void dalam
+  satuan dasar, sinkronisasi unit CRUD, kunci satuan dasar); `prisma
+  validate`/`generate`, `tsc --noEmit`, `lint`, dan `npm run build`
+  hijau.
+
 ## 10. Batasan dan tindak lanjut
 
 Belum diverifikasi karena tidak ada database aktif:

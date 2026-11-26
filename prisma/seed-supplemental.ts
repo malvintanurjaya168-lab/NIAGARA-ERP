@@ -389,6 +389,8 @@ async function main() {
                 skuSnapshot: line.product.sku,
                 unitSnapshot: line.product.unit,
                 quantity: line.quantity,
+                baseQuantity: line.quantity,
+                conversionFactorSnapshot: new Prisma.Decimal(1),
                 sellingPriceSnapshot: line.product.sellingPrice,
                 purchaseCostSnapshot: line.product.purchasePrice,
                 subtotal: line.subtotal,

@@ -39,6 +39,7 @@ import { formatQuantity } from "@/lib/format";
 interface TransferLine {
   key: number;
   productId: string;
+  unitId: string;
   quantity: string;
 }
 
@@ -60,7 +61,7 @@ export function TransferFormDialog({
   const [toWarehouseId, setToWarehouseId] = useState("");
   const [note, setNote] = useState("");
   const [lines, setLines] = useState<TransferLine[]>([
-    { key: ++lineKey, productId: "", quantity: "" },
+    { key: ++lineKey, productId: "", unitId: "", quantity: "" },
   ]);
 
   const [state, formAction] = useActionState<
@@ -103,8 +104,24 @@ export function TransferFormDialog({
   function addLine() {
     setLines((previous) => [
       ...previous,
-      { key: ++lineKey, productId: "", quantity: "" },
+      { key: ++lineKey, productId: "", unitId: "", quantity: "" },
     ]);
+  }
+
+  function factorFor(productId: string, unitId: string): number {
+    if (!unitId) return 1;
+    const unit = productMap
+      .get(productId)
+      ?.units.find((entry) => entry.id === unitId);
+    return unit?.conversionFactor ?? 1;
+  }
+
+  function unitLabelFor(productId: string, unitId: string): string {
+    if (!unitId) return productMap.get(productId)?.unit ?? "";
+    return (
+      productMap.get(productId)?.units.find((entry) => entry.id === unitId)
+        ?.unit ?? ""
+    );
   }
 
   function removeLine(key: number) {
@@ -124,6 +141,7 @@ export function TransferFormDialog({
     validLines.map((line) => ({
       productId: line.productId,
       quantity: Number(line.quantity),
+      ...(line.unitId ? { unitId: line.unitId } : {}),
     })),
   );
 
@@ -211,18 +229,23 @@ export function TransferFormDialog({
                 const product = productMap.get(line.productId);
                 const available = stockFor(line.productId);
                 const qty = Number(line.quantity);
+                const factor = factorFor(line.productId, line.unitId);
+                const baseQty = qty * factor;
                 const overStock =
-                  line.productId !== "" && qty > 0 && qty > available;
+                  line.productId !== "" &&
+                  qty > 0 &&
+                  baseQty > available + 1e-9;
                 return (
                   <div
                     key={line.key}
-                    className="grid grid-cols-[1fr_96px_28px] items-center gap-2"
+                    className="space-y-1.5"
                   >
+                    <div className="grid grid-cols-[1fr_96px_96px_28px] items-center gap-2">
                     <div className="min-w-0">
                       <Select
                         value={line.productId}
                         onValueChange={(value) =>
-                          updateLine(line.key, { productId: value })
+                          updateLine(line.key, { productId: value, unitId: "" })
                         }
                       >
                         <SelectTrigger className="h-9 w-full text-[12px]">
@@ -246,6 +269,9 @@ export function TransferFormDialog({
                         >
                           Stok {fromWarehouse?.name ?? "gudang asal"}:{" "}
                           {formatQuantity(available, product?.unit ?? "")}
+                          {line.unitId
+                            ? ` (= ${formatQuantity(baseQty, product?.unit ?? "")})`
+                            : ""}
                           {overStock ? " — melebihi stok tersedia" : ""}
                         </p>
                       ) : null}
@@ -263,6 +289,37 @@ export function TransferFormDialog({
                       className="h-9 text-[12px]"
                       aria-label="Jumlah"
                     />
+                    {product && product.units.length > 0 ? (
+                      <Select
+                        value={line.unitId || "base"}
+                        onValueChange={(value) =>
+                          updateLine(line.key, {
+                            unitId: value === "base" ? "" : value,
+                          })
+                        }
+                      >
+                        <SelectTrigger
+                          className="h-9 w-full text-[11px]"
+                          aria-label="Satuan"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="base">
+                            {product.unit}
+                          </SelectItem>
+                          {product.units.map((unit) => (
+                            <SelectItem key={unit.id} value={unit.id}>
+                              {unit.unit}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <span className="hidden text-[10.5px] text-muted-foreground sm:block">
+                        {product?.unit ?? ""}
+                      </span>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -274,6 +331,7 @@ export function TransferFormDialog({
                     >
                       <Trash2 className="size-3.5" />
                     </Button>
+                    </div>
                   </div>
                 );
               })}
@@ -312,7 +370,7 @@ export function TransferFormDialog({
                         </span>
                       </span>
                       <span className="shrink-0 font-medium tabular-nums">
-                        {formatQuantity(Number(line.quantity), product?.unit ?? "")}
+                        {formatQuantity(Number(line.quantity), unitLabelFor(line.productId, line.unitId))}
                       </span>
                     </li>
                   );

@@ -58,6 +58,7 @@ export default async function EditProductPage({
             stockQuantity: product.stockQuantity,
             minimumStock: product.minimumStock,
             isActive: product.isActive,
+            units: product.units,
           }}
         />
       </SectionCard>
