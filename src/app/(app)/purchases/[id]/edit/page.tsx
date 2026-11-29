@@ -30,7 +30,7 @@ export default async function EditPurchasePage({
 
   const [suppliers, warehouses, products] = await Promise.all([
     getPurchaseSupplierOptions(user.companyId),
-    getWarehouseOptions(user.companyId),
+    getWarehouseOptions(user.companyId, user),
     getPurchaseProductOptions(user.companyId),
   ]);
 

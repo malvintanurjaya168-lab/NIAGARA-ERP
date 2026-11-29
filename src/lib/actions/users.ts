@@ -6,8 +6,10 @@ import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { ROLES } from "@/lib/roles";
+import { requireDefaultBranchId, syncMembershipForRoleChange } from "@/lib/branches";
 
 const roleEnum = z.enum(ROLES);
 
@@ -114,16 +116,45 @@ export async function createUserAction(
 
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
 
-    const created = await prisma.user.create({
-      data: {
-        companyId: user.companyId,
-        fullName: parsed.data.fullName,
-        email: parsed.data.email,
-        role: parsed.data.role,
-        passwordHash,
-        isActive: parsed.data.isActive,
-      },
-      select: { id: true, fullName: true },
+    const created = await prisma.$transaction(async (tx) => {
+      const defaultBranchId = await requireDefaultBranchId(tx, user.companyId);
+      const row = await tx.user.create({
+        data: {
+          companyId: user.companyId,
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          role: parsed.data.role,
+          passwordHash,
+          isActive: parsed.data.isActive,
+          defaultBranchId,
+        },
+        select: { id: true, fullName: true },
+      });
+
+      // The create schema cannot assign OWNER (owners are seeded), so every
+      // user created here is a non-OWNER role and needs explicit membership.
+      await tx.userBranchAccess.create({
+        data: {
+          companyId: user.companyId,
+          userId: row.id,
+          branchId: defaultBranchId,
+        },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "User",
+        entityId: row.id,
+        description: `Pengguna "${row.fullName}" ditambahkan.`,
+        after: {
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          role: parsed.data.role,
+          isActive: parsed.data.isActive,
+        },
+      });
+
+      return row;
     });
 
     revalidatePath("/users");
@@ -155,7 +186,14 @@ export async function updateUserAction(
 
     const target = await prisma.user.findFirst({
       where: { id: parsed.data.userId, companyId: actor.companyId },
-      select: { id: true, role: true, isActive: true, fullName: true },
+      select: {
+        id: true,
+        role: true,
+        isActive: true,
+        fullName: true,
+        email: true,
+        defaultBranchId: true,
+      },
     });
     if (!target) throw new ActionError("Pengguna tidak ditemukan.", "NOT_FOUND");
 
@@ -210,14 +248,60 @@ export async function updateUserAction(
       };
     }
 
-    await prisma.user.update({
-      where: { id: target.id },
-      data: {
-        fullName: parsed.data.fullName,
-        email: parsed.data.email,
-        role: parsed.data.role,
-        isActive: parsed.data.isActive,
-      },
+    // Snapshot pre-update values: role/membership sync must compare against
+    // the state before this transaction, not mutated in-place rows.
+    const previousRole = target.role;
+    const previousDefaultBranchId = target.defaultBranchId;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: target.id },
+        data: {
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          role: parsed.data.role,
+          isActive: parsed.data.isActive,
+        },
+      });
+
+      // Keep branch membership consistent with the new role in the same
+      // transaction: OWNER -> non-OWNER guarantees >=1 membership and a valid
+      // member default branch; non-OWNER -> OWNER keeps rows as history.
+      const membershipNote = await syncMembershipForRoleChange(tx, {
+        companyId: actor.companyId,
+        userId: target.id,
+        oldRole: previousRole,
+        newRole: parsed.data.role,
+        currentDefaultBranchId: previousDefaultBranchId,
+      });
+      if (membershipNote) {
+        await writeAuditLog(tx, actor.companyId, auditActor(actor), {
+          action: "UPDATE",
+          entityType: "UserBranchAccess",
+          entityId: target.id,
+          description: `Keanggotaan cabang "${target.fullName}" menyesuaikan perubahan peran: ${membershipNote}.`,
+          after: { role: parsed.data.role, adjustment: membershipNote },
+        });
+      }
+
+      await writeAuditLog(tx, actor.companyId, auditActor(actor), {
+        action: "UPDATE",
+        entityType: "User",
+        entityId: target.id,
+        description: `Data pengguna "${parsed.data.fullName}" diperbarui.`,
+        before: {
+          fullName: target.fullName,
+          email: target.email,
+          role: target.role,
+          isActive: target.isActive,
+        },
+        after: {
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          role: parsed.data.role,
+          isActive: parsed.data.isActive,
+        },
+      });
     });
 
     revalidatePath("/users");
@@ -253,9 +337,20 @@ export async function resetUserPasswordAction(
     if (!target) throw new ActionError("Pengguna tidak ditemukan.", "NOT_FOUND");
 
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-    await prisma.user.update({
-      where: { id: target.id },
-      data: { passwordHash },
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: target.id },
+        data: { passwordHash },
+      });
+
+      // Credentials are never logged — record only that a reset occurred.
+      await writeAuditLog(tx, actor.companyId, auditActor(actor), {
+        action: "UPDATE",
+        entityType: "User",
+        entityId: target.id,
+        description: `Kata sandi "${target.fullName}" direset.`,
+        metadata: { passwordReset: true },
+      });
     });
 
     revalidatePath("/users");

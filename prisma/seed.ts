@@ -152,6 +152,8 @@ async function cleanupDemoCompany() {
   await prisma.productStock.deleteMany({ where: { companyId: existing.id } });
   await prisma.product.deleteMany({ where: { companyId: existing.id } });
   await prisma.warehouse.deleteMany({ where: { companyId: existing.id } });
+  await prisma.userBranchAccess.deleteMany({ where: { companyId: existing.id } });
+  await prisma.branch.deleteMany({ where: { companyId: existing.id } });
   await prisma.account.deleteMany({ where: { companyId: existing.id } });
   await prisma.category.deleteMany({ where: { companyId: existing.id } });
   await prisma.user.deleteMany({ where: { companyId: existing.id } });
@@ -177,6 +179,21 @@ async function main() {
 
   console.log(`Perusahaan dibuat: ${company.name}`);
 
+  const branch = await prisma.branch.create({
+    data: {
+      companyId: company.id,
+      code: "PUSAT",
+      name: "Kantor Pusat",
+      status: "ACTIVE",
+      timezone: TIMEZONE,
+    },
+    select: { id: true },
+  });
+  await prisma.company.update({
+    where: { id: company.id },
+    data: { defaultBranchId: branch.id },
+  });
+
   const warehouse = await prisma.warehouse.create({
     data: {
       companyId: company.id,
@@ -184,6 +201,7 @@ async function main() {
       name: "Gudang Utama",
       isActive: true,
       isDefault: true,
+      branchId: branch.id,
     },
     select: { id: true },
   });
@@ -199,9 +217,15 @@ async function main() {
         passwordHash,
         role: demo.role,
         isActive: true,
+        defaultBranchId: branch.id,
       },
       select: { id: true, fullName: true },
     });
+    if (demo.role !== "OWNER") {
+      await prisma.userBranchAccess.create({
+        data: { companyId: company.id, userId: user.id, branchId: branch.id },
+      });
+    }
     users[demo.role] = user;
   }
 

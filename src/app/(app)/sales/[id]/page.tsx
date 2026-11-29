@@ -2,12 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  Anchor,
   ArrowLeft,
   Ban,
   Building2,
   CalendarClock,
   CreditCard,
+  Download,
+  FileClock,
   ReceiptText,
+  ShieldCheck,
   UserRound,
   Warehouse,
 } from "lucide-react";
@@ -19,6 +23,9 @@ import { VoidSaleDialog } from "@/components/sales/void-sale-dialog";
 import { requirePagePermission } from "@/lib/auth-guards";
 import { can } from "@/lib/roles";
 import { getSaleDetail } from "@/lib/queries/sales";
+import { listInvoiceVersions } from "@/lib/invoices/queries";
+import { listDocumentAnchors } from "@/lib/invoices/anchors";
+import { AnchorRegisterButton } from "@/components/invoices/anchor-register-button";
 import { PAYMENT_LABELS } from "@/lib/constants";
 import {
   formatDateTime,
@@ -47,6 +54,16 @@ export default async function SaleDetailPage({
 
   const canVoid = can(user.role, "sales.void") && sale.status === "COMPLETED";
   const canSeeCosts = can(user.role, "costs.view");
+  const canInvoice = can(user.role, "sales.invoice");
+  const invoiceVersions = canInvoice
+    ? await listInvoiceVersions(user.companyId, sale.id)
+    : [];
+  const documentAnchors = canInvoice
+    ? await listDocumentAnchors(user.companyId, sale.id)
+    : [];
+  const anchorByVersionId = new Map(
+    documentAnchors.map((a) => [a.documentVersionId, a]),
+  );
 
   return (
     <div>
@@ -62,6 +79,14 @@ export default async function SaleDetailPage({
                 Kembali
               </Link>
             </Button>
+            {canInvoice ? (
+              <Button asChild variant="outline" size="sm" className="gap-1.5">
+                <a href={`/sales/${sale.id}/invoice`} download>
+                  <Download className="size-3.5" />
+                  Invoice PDF
+                </a>
+              </Button>
+            ) : null}
             {canVoid ? (
               <VoidSaleDialog
                 saleId={sale.id}
@@ -192,6 +217,94 @@ export default async function SaleDetailPage({
               </InfoRow>
             </div>
           </SectionCard>
+
+          {invoiceVersions.length > 0 ? (
+            <SectionCard
+              title="Dokumen Invoice"
+              description="Setiap versi bersifat permanen dan tidak dapat diubah."
+            >
+              <ul className="divide-y divide-border/60">
+                {invoiceVersions.map((ver, index) => {
+                  const isLatest = index === 0;
+                  const superseded =
+                    !isLatest ||
+                    (sale.status === "VOIDED" && ver.statusSnapshot !== "VOIDED");
+                  const anchor = anchorByVersionId.get(ver.id) ?? null;
+                  return (
+                    <li key={ver.id} className="py-2.5 first:pt-0 last:pb-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="flex items-center gap-1.5 text-[12px] font-medium">
+                            Versi {ver.version}
+                            {isLatest ? (
+                              <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-primary">
+                                Terbaru
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[9.5px] font-semibold text-muted-foreground">
+                                <FileClock className="size-2.5" />
+                                Riwayat
+                              </span>
+                            )}
+                          </p>
+                          <p className="mt-0.5 text-[10.5px] text-muted-foreground">
+                            {formatDateTime(ver.createdAt)} · Status saat
+                            diterbitkan:{" "}
+                            {ver.statusSnapshot === "VOIDED"
+                              ? "DIBATALKAN"
+                              : "LUNAS"}{" "}
+                            · hash {ver.pdfSha256Prefix}…
+                          </p>
+                          {superseded && ver.statusSnapshot !== "VOIDED" ? (
+                            <p className="mt-1 text-[10.5px] text-amber-700">
+                              Status ini mencerminkan saat dokumen diterbitkan.
+                              Versi pembatalan yang lebih baru telah
+                              menggantikannya — versi ini hanya arsip historis.
+                            </p>
+                          ) : null}
+                          <p className="mt-1 flex items-center gap-1 text-[10.5px] text-muted-foreground">
+                            <Anchor className="size-3 shrink-0" />
+                            {anchor ? (
+                              <>
+                                Terdaftar di NIAGARA Off-chain Registry ·{" "}
+                                {anchor.provider} · hash{" "}
+                                {anchor.payloadHash.slice(0, 12)}…
+                                {anchor.anchoredAt
+                                  ? ` · ${formatDateTime(anchor.anchoredAt)}`
+                                  : ""}
+                              </>
+                            ) : (
+                              "Belum terdaftar di registry off-chain."
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {!anchor ? (
+                            <AnchorRegisterButton
+                              saleId={sale.id}
+                              version={ver.version}
+                            />
+                          ) : null}
+                          <Button asChild variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[11px]">
+                            <a href={`/sales/${sale.id}/invoice?v=${ver.version}`} download>
+                              <Download className="size-3" />
+                              PDF
+                            </a>
+                          </Button>
+                          <Button asChild variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[11px]">
+                            <Link href={`/sales/${sale.id}/invoice/verify?v=${ver.version}`}>
+                              <ShieldCheck className="size-3" />
+                              Verifikasi
+                            </Link>
+                          </Button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </SectionCard>
+          ) : null}
 
           {canSeeCosts ? (
             <SectionCard

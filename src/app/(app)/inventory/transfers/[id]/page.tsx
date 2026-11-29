@@ -52,7 +52,7 @@ export default async function TransferDetailPage({
 }) {
   const user = await requirePagePermission("transfers.view");
   const { id } = await params;
-  const transfer = await getTransferDetail(user.companyId, id);
+  const transfer = await getTransferDetail(user.companyId, id, user);
 
   if (!transfer) notFound();
 

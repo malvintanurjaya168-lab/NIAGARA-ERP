@@ -13,6 +13,7 @@ export interface FakeWarehouseRow {
   address: string | null;
   isActive: boolean;
   isDefault: boolean;
+  branchId: string | null;
   productStockCount?: number;
   createdAt: Date;
   updatedAt: Date;
@@ -21,11 +22,34 @@ export interface FakeWarehouseRow {
 type Where = Record<string, unknown>;
 
 export const warehouseRows: FakeWarehouseRow[] = [];
+
+export interface FakeBranchRow {
+  id: string;
+  companyId: string;
+  code: string;
+  name: string;
+  status: string;
+  address: string | null;
+  timezone: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export const branchRows: FakeBranchRow[] = [];
+export const userBranchAccessRows: {
+  companyId: string;
+  userId: string;
+  branchId: string;
+  createdAt: Date;
+}[] = [];
+
 let idCounter = 0;
 
 export function resetWarehouseRows(rows: FakeWarehouseRow[] = []) {
   warehouseRows.length = 0;
   warehouseRows.push(...rows);
+  branchRows.length = 0;
+  userBranchAccessRows.length = 0;
   idCounter = 0;
 }
 
@@ -39,6 +63,7 @@ export function makeWarehouse(
     address: null,
     isActive: true,
     isDefault: false,
+    branchId: FAKE_DEFAULT_BRANCH_ID,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -117,7 +142,20 @@ function applyOrderBy(
   });
 }
 
+export const FAKE_DEFAULT_BRANCH_ID = "branch-pusat";
+
 interface FakePrismaClient {
+  branch: {
+    findMany(args?: { where?: Where }): Promise<unknown[]>;
+    findFirst(args?: { where?: Where }): Promise<unknown>;
+  };
+  userBranchAccess: {
+    findMany(args?: { where?: Where }): Promise<unknown[]>;
+    findFirst(args?: { where?: Where }): Promise<unknown>;
+  };
+  company: {
+    findUnique(args?: { where?: Where }): Promise<unknown>;
+  };
   warehouse: {
     findFirst(args?: { where?: Where }): Promise<unknown>;
     findMany(args?: {
@@ -137,6 +175,9 @@ interface FakePrismaClient {
       data: Partial<FakeWarehouseRow>;
     }): Promise<{ count: number }>;
   };
+  auditLog: {
+    create(args: { data: Record<string, unknown> }): Promise<unknown>;
+  };
   $transaction(
     callback: (tx: FakePrismaClient) => Promise<unknown> | unknown,
   ): Promise<unknown>;
@@ -146,7 +187,53 @@ function findRow(where: Where | undefined): FakeWarehouseRow | undefined {
   return warehouseRows.find((candidate) => matchWhere(candidate, where));
 }
 
+function matchBranch(row: FakeBranchRow, where: Where | undefined): boolean {
+  if (!where) return true;
+  for (const [key, cond] of Object.entries(where)) {
+    const value = row[key as keyof FakeBranchRow];
+    if (key === "OR" && Array.isArray(cond)) {
+      if (!cond.some((sub) => matchBranch(row, sub as Where))) return false;
+      continue;
+    }
+    if (cond !== null && typeof cond === "object") {
+      const c = cond as Record<string, unknown>;
+      if ("in" in c && Array.isArray(c.in) && !c.in.includes(value)) return false;
+      if ("equals" in c && value !== c.equals) return false;
+      continue;
+    }
+    if (value !== cond) return false;
+  }
+  return true;
+}
+
 export const fakeWarehousePrisma: FakePrismaClient = {
+  branch: {
+    async findMany(args: { where?: Where } = {}) {
+      return branchRows.filter((row) => matchBranch(row, args.where));
+    },
+    async findFirst(args: { where?: Where } = {}) {
+      return branchRows.find((row) => matchBranch(row, args.where)) ?? null;
+    },
+  },
+  userBranchAccess: {
+    async findMany(args: { where?: Where } = {}) {
+      return userBranchAccessRows.filter((row) =>
+        matchBranch(row as never, args.where),
+      );
+    },
+    async findFirst(args: { where?: Where } = {}) {
+      return (
+        userBranchAccessRows.find((row) =>
+          matchBranch(row as never, args.where),
+        ) ?? null
+      );
+    },
+  },
+  company: {
+    async findUnique() {
+      return { id: "co-a", defaultBranchId: FAKE_DEFAULT_BRANCH_ID };
+    },
+  },
   warehouse: {
     async findFirst(args: { where?: Where } = {}) {
       const row = findRow(args.where);
@@ -173,6 +260,7 @@ export const fakeWarehousePrisma: FakePrismaClient = {
         address: null,
         isActive: true,
         isDefault: false,
+        branchId: null,
         createdAt: now,
         updatedAt: now,
         ...args.data,
@@ -198,6 +286,11 @@ export const fakeWarehousePrisma: FakePrismaClient = {
         Object.assign(row, args.data, { updatedAt: new Date() });
       }
       return { count: matched.length };
+    },
+  },
+  auditLog: {
+    async create(args: { data: Record<string, unknown> }) {
+      return { id: `audit-${++idCounter}`, ...args.data };
     },
   },
   $transaction(callback) {

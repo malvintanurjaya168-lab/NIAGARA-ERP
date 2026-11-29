@@ -1,10 +1,13 @@
 import { prisma } from "@/lib/prisma";
 import { PAGE_SIZE } from "@/lib/constants";
+import { warehouseBranchWhere } from "@/lib/branch-access";
+import type { CurrentUser } from "@/lib/auth-guards";
 
 export type WarehouseStatusFilter = "all" | "active" | "inactive";
 
 export interface WarehouseListParams {
   companyId: string;
+  user: CurrentUser;
   q?: string;
   status?: WarehouseStatusFilter;
   page?: number;
@@ -32,6 +35,7 @@ export interface WarehouseListResult {
 
 export async function getWarehouseList({
   companyId,
+  user,
   q,
   status = "all",
   page = 1,
@@ -42,6 +46,7 @@ export async function getWarehouseList({
 
   const where = {
     companyId,
+    ...(await warehouseBranchWhere(user)),
     ...(status === "active" ? { isActive: true } : {}),
     ...(status === "inactive" ? { isActive: false } : {}),
     ...(search
@@ -99,11 +104,19 @@ export interface WarehouseStats {
   inactive: number;
 }
 
-export async function getWarehouseStats(companyId: string): Promise<WarehouseStats> {
+export async function getWarehouseStats(
+  companyId: string,
+  user: CurrentUser,
+): Promise<WarehouseStats> {
+  const branchScope = await warehouseBranchWhere(user);
   const [total, active, inactive] = await Promise.all([
-    prisma.warehouse.count({ where: { companyId } }),
-    prisma.warehouse.count({ where: { companyId, isActive: true } }),
-    prisma.warehouse.count({ where: { companyId, isActive: false } }),
+    prisma.warehouse.count({ where: { companyId, ...branchScope } }),
+    prisma.warehouse.count({
+      where: { companyId, ...branchScope, isActive: true },
+    }),
+    prisma.warehouse.count({
+      where: { companyId, ...branchScope, isActive: false },
+    }),
   ]);
 
   return { total, active, inactive };
@@ -123,9 +136,14 @@ export interface WarehouseDetail {
 export async function getWarehouseById(
   companyId: string,
   warehouseId: string,
+  user: CurrentUser,
 ): Promise<WarehouseDetail | null> {
   const warehouse = await prisma.warehouse.findFirst({
-    where: { id: warehouseId, companyId },
+    where: {
+      id: warehouseId,
+      companyId,
+      ...(await warehouseBranchWhere(user)),
+    },
     select: {
       id: true,
       code: true,
@@ -147,9 +165,14 @@ export async function getWarehouseById(
   };
 }
 
-export async function getDefaultWarehouse(companyId: string) {
+export async function getDefaultWarehouse(companyId: string, user: CurrentUser) {
   return prisma.warehouse.findFirst({
-    where: { companyId, isDefault: true, isActive: true },
+    where: {
+      companyId,
+      isDefault: true,
+      isActive: true,
+      ...(await warehouseBranchWhere(user)),
+    },
     select: { id: true, code: true, name: true },
   });
 }
@@ -161,9 +184,16 @@ export interface WarehouseOption {
   isDefault: boolean;
 }
 
-export async function getWarehouseOptions(companyId: string): Promise<WarehouseOption[]> {
+export async function getWarehouseOptions(
+  companyId: string,
+  user: CurrentUser,
+): Promise<WarehouseOption[]> {
   const warehouses = await prisma.warehouse.findMany({
-    where: { companyId, isActive: true },
+    where: {
+      companyId,
+      isActive: true,
+      ...(await warehouseBranchWhere(user)),
+    },
     orderBy: [{ isDefault: "desc" }, { code: "asc" }],
     select: { id: true, code: true, name: true, isDefault: true },
   });
@@ -181,9 +211,14 @@ export interface ProductWarehouseStock {
 export async function getProductWarehouseStocks(
   companyId: string,
   productId: string,
+  user: CurrentUser,
 ): Promise<ProductWarehouseStock[]> {
   const warehouses = await prisma.warehouse.findMany({
-    where: { companyId, isActive: true },
+    where: {
+      companyId,
+      isActive: true,
+      ...(await warehouseBranchWhere(user)),
+    },
     orderBy: [{ isDefault: "desc" }, { code: "asc" }],
     select: {
       id: true,

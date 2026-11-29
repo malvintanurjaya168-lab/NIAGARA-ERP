@@ -8,14 +8,24 @@ import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { formatQuantity } from "@/lib/format";
 import { todayKey } from "@/lib/periods";
-import { applyStockDelta } from "@/lib/stock";
+import { applyStockDelta, lockWarehouseKeys } from "@/lib/stock";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { consumeCostOutbound, restoreSaleCost } from "@/lib/costing";
+import {
+  postJournal,
+  requireMappedAccountId,
+  resolveReceiptAccountId,
+  reverseJournal,
+  roundMoney,
+} from "@/lib/journal";
 import {
   effectiveSellingPrice,
   resolveUnit,
   toBaseQuantity,
   type UnitLike,
 } from "@/lib/units";
+import { calculatePpnLine } from "@/lib/tax/engine";
+import { getTaxRules, requireTaxAccount } from "@/lib/tax/accounts";
 
 export type CheckoutResult =
   | {
@@ -67,6 +77,14 @@ const checkoutSchema = z.object({
         : value,
     z.string().uuid("Gudang tidak valid.").optional(),
   ),
+  customerId: z.preprocess(
+    (value) =>
+      value === null ||
+      (typeof value === "string" && (value.trim() === "" || value === "none"))
+        ? undefined
+        : value,
+    z.string().uuid("Pelanggan tidak valid.").optional(),
+  ),
 });
 
 async function nextTransactionNumber(companyId: string): Promise<string> {
@@ -101,6 +119,7 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
       paymentMethod: formData.get("paymentMethod"),
       clientRequestId: formData.get("clientRequestId"),
       warehouseId: formData.get("warehouseId"),
+      customerId: formData.get("customerId"),
       items: rawItems,
     });
 
@@ -111,7 +130,7 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
       };
     }
 
-    const { paymentMethod, clientRequestId, warehouseId } = parsed.data;
+    const { paymentMethod, clientRequestId, warehouseId, customerId } = parsed.data;
 
     const existing = await prisma.sale.findFirst({
       where: { companyId: user.companyId, clientRequestId },
@@ -172,6 +191,8 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
         sellingPrice: true,
         purchasePrice: true,
         stockQuantity: true,
+        taxCategory: true,
+        priceIncludesVat: true,
         productUnits: {
           where: { isActive: true },
           select: {
@@ -246,12 +267,55 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
       };
     }
 
+    // Optional walk-in customer: must be an active same-company partner that
+    // can act as a customer (CUSTOMER or BOTH — supplier-only rejected).
+    // Display fields are snapshotted onto the sale at checkout.
+    let customer: {
+      id: string;
+      name: string;
+      address: string | null;
+      npwp: string | null;
+    } | null = null;
+    if (customerId) {
+      const partner = await prisma.businessPartner.findFirst({
+        where: {
+          id: customerId,
+          companyId: user.companyId,
+          isActive: true,
+          partnerType: { in: ["CUSTOMER", "BOTH"] },
+        },
+        select: { id: true, name: true, address: true, npwp: true },
+      });
+      if (!partner) {
+        return {
+          ok: false,
+          error: "Pelanggan tidak ditemukan, nonaktif, atau bukan mitra pelanggan.",
+        };
+      }
+      customer = partner;
+    }
+
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const transactionNumber = await nextTransactionNumber(user.companyId);
 
       try {
         const result = await prisma.$transaction(async (tx) => {
           const snapshots = [];
+          await lockWarehouseKeys(tx, user.companyId, [warehouse.id]);
+
+          // PPN: output VAT applies only while the company is PKP and the
+          // sale date is on/after the PKP effective date. Non-PKP sales keep
+          // the legacy gross = net behaviour with NULL VAT snapshots.
+          const soldAt = new Date();
+          const taxProfile = await tx.companyTaxProfile.findUnique({
+            where: { companyId: user.companyId },
+            select: { pkpStatus: true, pkpEffectiveDate: true },
+          });
+          const vatEnabled =
+            taxProfile?.pkpStatus === true &&
+            (!taxProfile.pkpEffectiveDate ||
+              soldAt.getTime() >= taxProfile.pkpEffectiveDate.getTime());
+          const taxRules = vatEnabled ? await getTaxRules(tx) : [];
 
           for (const entry of resolvedLines) {
             const { product, unit, baseQuantity, unitPrice } = entry;
@@ -265,7 +329,19 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
               productId: product.id,
               warehouseId: warehouse.id,
               delta: baseQuantity.neg(),
+              actor: user,
             });
+
+            const subtotal = unitPrice.mul(enteredQuantity);
+            const vat = vatEnabled
+              ? calculatePpnLine({
+                  price: subtotal,
+                  taxCategory: product.taxCategory,
+                  priceIncludesVat: product.priceIncludesVat,
+                  rules: taxRules,
+                  on: soldAt,
+                })
+              : null;
 
             snapshots.push({
               product,
@@ -275,12 +351,23 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
               unitPrice,
               previousQuantity: balance.previousQuantity,
               newQuantity: balance.newQuantity,
-              subtotal: unitPrice.mul(enteredQuantity),
+              subtotal,
+              vat,
             });
           }
 
+          // totalAmount = amount actually received (VAT-inclusive gross).
+          // revenueTotal = net-of-VAT revenue credited to SALES_REVENUE.
           const totalAmount = snapshots.reduce(
-            (sum, snapshot) => sum.add(snapshot.subtotal),
+            (sum, snapshot) => sum.add(snapshot.vat ? snapshot.vat.gross : snapshot.subtotal),
+            new Prisma.Decimal(0),
+          );
+          const revenueTotal = snapshots.reduce(
+            (sum, snapshot) => sum.add(snapshot.vat ? snapshot.vat.net : snapshot.subtotal),
+            new Prisma.Decimal(0),
+          );
+          const outputVatTotal = snapshots.reduce(
+            (sum, snapshot) => sum.add(snapshot.vat ? snapshot.vat.vat : new Prisma.Decimal(0)),
             new Prisma.Decimal(0),
           );
 
@@ -292,8 +379,13 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
               paymentMethod,
               status: "COMPLETED",
               totalAmount,
+              outputVatTotal,
               clientRequestId,
               warehouseId: warehouse.id,
+              customerId: customer?.id ?? null,
+              customerNameSnapshot: customer?.name ?? null,
+              customerAddressSnapshot: customer?.address ?? null,
+              customerNpwpSnapshot: customer?.npwp ?? null,
               items: {
                 create: snapshots.map((snapshot) => ({
                   productId: snapshot.product.id,
@@ -306,6 +398,10 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
                   sellingPriceSnapshot: snapshot.unitPrice,
                   purchaseCostSnapshot: snapshot.product.purchasePrice,
                   subtotal: snapshot.subtotal,
+                  vatAmount: snapshot.vat ? snapshot.vat.vat : null,
+                  netAmount: snapshot.vat ? snapshot.vat.net : null,
+                  vatRate: snapshot.vat ? snapshot.vat.rate : null,
+                  dppMethod: snapshot.vat ? snapshot.vat.dppMethod : null,
                 })),
               },
             },
@@ -322,6 +418,7 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
               item.id,
             ]),
           );
+          let totalCOGS = new Prisma.Decimal(0);
           for (const snapshot of snapshots) {
             const saleItemId = saleItemByLine.get(
               `${snapshot.product.id}|${snapshot.unit.label}`,
@@ -341,6 +438,12 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
                 data: { costAmount },
               });
             }
+            // Authoritative COGS: engine-recorded amount when present,
+            // otherwise the last-cost snapshot math (Step 4D effectiveItemCOGS).
+            totalCOGS = totalCOGS.add(
+              costAmount ??
+                snapshot.product.purchasePrice.mul(snapshot.baseQuantity),
+            );
           }
 
           for (const snapshot of snapshots) {
@@ -360,6 +463,85 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
               },
             });
           }
+
+          // Automatic journal: Dr receipt account for the gross amount
+          // received; Cr sales revenue net of VAT; Cr output VAT for the
+          // VAT portion (PKP companies only). Plus Dr COGS / Cr inventory.
+          const journalAmount = roundMoney(totalAmount);
+          const revenueAmount = roundMoney(revenueTotal);
+          const vatAmount = roundMoney(outputVatTotal);
+          const cogsAmount = roundMoney(totalCOGS);
+          if (journalAmount.gt(0) || cogsAmount.gt(0)) {
+            const receiptAccountId = await resolveReceiptAccountId(
+              tx,
+              user.companyId,
+              paymentMethod,
+            );
+            const revenueAccountId = await requireMappedAccountId(
+              tx,
+              user.companyId,
+              "SALES_REVENUE",
+            );
+            const lines = [
+              { accountId: receiptAccountId, debit: journalAmount },
+              { accountId: revenueAccountId, credit: revenueAmount },
+            ];
+            if (vatAmount.gt(0)) {
+              lines.push({
+                accountId: await requireTaxAccount(tx, user.companyId, "OUTPUT_VAT"),
+                credit: vatAmount,
+              });
+            }
+            if (cogsAmount.gt(0)) {
+              const cogsAccountId = await requireMappedAccountId(
+                tx,
+                user.companyId,
+                "COGS",
+              );
+              const inventoryAccountId = await requireMappedAccountId(
+                tx,
+                user.companyId,
+                "INVENTORY",
+              );
+              lines.push(
+                { accountId: cogsAccountId, debit: cogsAmount },
+                { accountId: inventoryAccountId, credit: cogsAmount },
+              );
+            }
+            await postJournal(tx, {
+              companyId: user.companyId,
+              sourceType: "SALE",
+              sourceId: sale.id,
+              description: `Penjualan ${sale.transactionNumber}`,
+              memo: `Payment method: ${paymentMethod}`,
+              lines,
+              createdById: user.id,
+            });
+          }
+
+          await writeAuditLog(tx, user.companyId, auditActor(user), {
+            action: "CREATE",
+            entityType: "Sale",
+            entityId: sale.id,
+            description: `Penjualan ${sale.transactionNumber} sebesar Rp ${totalAmount.toString()} via ${paymentMethod}.`,
+            after: {
+              transactionNumber: sale.transactionNumber,
+              paymentMethod,
+              status: "COMPLETED",
+              totalAmount: Number(totalAmount),
+              warehouseId: warehouse.id,
+              items: snapshots.map((snapshot) => ({
+                productName: snapshot.product.name,
+                sku: snapshot.product.sku,
+                quantity: Number(snapshot.quantity),
+                unit: snapshot.unit.label,
+                baseQuantity: Number(snapshot.baseQuantity),
+                unitPrice: Number(snapshot.unitPrice),
+                subtotal: Number(snapshot.subtotal),
+              })),
+            },
+            metadata: { clientRequestId },
+          });
 
           return {
             saleId: sale.id,
@@ -507,6 +689,7 @@ export async function voidSaleAction(
     }
 
     await prisma.$transaction(async (tx) => {
+      await lockWarehouseKeys(tx, user.companyId, [warehouseId]);
       const updated = await tx.sale.updateMany({
         where: {
           id: sale.id,
@@ -534,6 +717,7 @@ export async function voidSaleAction(
           productId: item.productId,
           warehouseId,
           delta: item.baseQuantity,
+          actor: user,
         });
 
         await tx.stockMovement.create({
@@ -557,6 +741,38 @@ export async function voidSaleAction(
         companyId: user.companyId,
         saleId: sale.id,
         items: sale.items,
+      });
+
+      // Reverse the original sale journal exactly as posted. Sales that
+      // predate journaling have no entry and are skipped silently.
+      const originalJournal = await tx.journalEntry.findFirst({
+        where: {
+          companyId: user.companyId,
+          sourceType: "SALE",
+          sourceId: sale.id,
+        },
+        select: { id: true },
+      });
+      if (originalJournal) {
+        await reverseJournal(tx, {
+          companyId: user.companyId,
+          sourceType: "SALE_VOID",
+          sourceId: sale.id,
+          reversesEntryId: originalJournal.id,
+          description: `Pembatalan ${sale.transactionNumber}`,
+          memo: `Alasan: ${parsed.data.reason}`,
+          createdById: user.id,
+        });
+      }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "VOID",
+        entityType: "Sale",
+        entityId: sale.id,
+        description: `Penjualan ${sale.transactionNumber} dibatalkan.`,
+        before: { status: "COMPLETED" },
+        after: { status: "VOIDED", voidReason: parsed.data.reason },
+        metadata: { transactionNumber: sale.transactionNumber },
       });
     });
 

@@ -2,6 +2,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PAGE_SIZE, type StockMovementFilter } from "@/lib/constants";
 import { getInventoryValuation, getProductCostValue } from "@/lib/queries/costing";
+import { getAllowedWarehouseIds } from "@/lib/branch-access";
+import type { CurrentUser } from "@/lib/auth-guards";
 
 export type InventoryStatus = "all" | "in" | "low" | "out" | "attention";
 export type InventorySort = "recent" | "name" | "stock-asc" | "stock-desc" | "value";
@@ -234,6 +236,7 @@ export async function getCategories(companyId: string): Promise<CategoryRow[]> {
 
 export interface StockMovementListParams {
   companyId: string;
+  user: CurrentUser;
   q?: string;
   type?: StockMovementFilter;
   page?: number;
@@ -264,6 +267,7 @@ export interface StockMovementListResult {
 
 export async function getStockMovements({
   companyId,
+  user,
   q,
   type = "all",
   page = 1,
@@ -272,8 +276,14 @@ export async function getStockMovements({
   const search = q?.trim();
   const safePage = Math.max(1, Math.floor(page));
 
+  const allowedWarehouseIds = await getAllowedWarehouseIds(user);
   const where: Prisma.StockMovementWhereInput = {
     companyId,
+    // Legacy NULL-warehouse movements carry no branch and stay visible.
+    OR: [
+      { warehouseId: null },
+      { warehouseId: { in: allowedWarehouseIds } },
+    ],
     ...(type !== "all" ? { movementType: type } : {}),
     ...(search
       ? {
@@ -363,6 +373,8 @@ export interface ProductDetail {
   stockQuantity: number;
   minimumStock: number;
   isActive: boolean;
+  taxCategory: string;
+  priceIncludesVat: boolean;
   createdAt: string;
   updatedAt: string;
   category: { id: string; name: string } | null;
@@ -377,7 +389,9 @@ export interface ProductDetail {
 export async function getProductDetail(
   companyId: string,
   productId: string,
+  user: CurrentUser,
 ): Promise<ProductDetail | null> {
+  const allowedWarehouseIds = await getAllowedWarehouseIds(user);
   const product = await prisma.product.findFirst({
     where: { id: productId, companyId },
     select: {
@@ -390,6 +404,8 @@ export async function getProductDetail(
       stockQuantity: true,
       minimumStock: true,
       isActive: true,
+      taxCategory: true,
+      priceIncludesVat: true,
       createdAt: true,
       updatedAt: true,
       category: { select: { id: true, name: true } },
@@ -405,6 +421,12 @@ export async function getProductDetail(
         },
       },
       stockMovements: {
+        where: {
+          OR: [
+            { warehouseId: null },
+            { warehouseId: { in: allowedWarehouseIds } },
+          ],
+        },
         orderBy: { createdAt: "desc" },
         take: 20,
         select: {
@@ -440,6 +462,8 @@ export async function getProductDetail(
     stockQuantity: Number(product.stockQuantity),
     minimumStock: Number(product.minimumStock),
     isActive: product.isActive,
+    taxCategory: product.taxCategory,
+    priceIncludesVat: product.priceIncludesVat,
     createdAt: product.createdAt.toISOString(),
     updatedAt: product.updatedAt.toISOString(),
     category: product.category,

@@ -14,6 +14,8 @@ export interface FakePartnerRow {
   email: string | null;
   address: string | null;
   notes: string | null;
+  npwp: string | null;
+  pph23Exempt: boolean;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -42,6 +44,8 @@ export function makePartner(
     email: null,
     address: null,
     notes: null,
+    npwp: null,
+    pph23Exempt: false,
     isActive: true,
     createdAt: now,
     updatedAt: now,
@@ -128,6 +132,9 @@ interface FakePrismaClient {
       data: Partial<FakePartnerRow>;
     }): Promise<unknown>;
   };
+  auditLog: {
+    create(args: { data: Record<string, unknown> }): Promise<unknown>;
+  };
   $transaction(
     callback: (tx: FakePrismaClient) => Promise<unknown> | unknown,
   ): Promise<unknown>;
@@ -184,6 +191,8 @@ export const fakePartnerPrisma: FakePrismaClient = {
         email: null,
         address: null,
         notes: null,
+        npwp: null,
+        pph23Exempt: false,
         isActive: true,
         createdAt: now,
         updatedAt: now,
@@ -203,6 +212,11 @@ export const fakePartnerPrisma: FakePrismaClient = {
       }
       Object.assign(row, args.data, { updatedAt: new Date() });
       return pick(row, undefined);
+    },
+  },
+  auditLog: {
+    async create(args: { data: Record<string, unknown> }) {
+      return { id: `audit-${++idCounter}`, ...args.data };
     },
   },
   $transaction(callback) {

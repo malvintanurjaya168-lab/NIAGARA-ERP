@@ -171,13 +171,32 @@ function buildPlans() {
 async function main() {
   const company = await prisma.company.findFirst({
     where: { name: COMPANY_NAME },
-    select: { id: true, name: true },
+    select: { id: true, name: true, defaultBranchId: true, timezone: true },
   });
 
   if (!company) {
     throw new Error(
       `Perusahaan demo "${COMPANY_NAME}" tidak ditemukan. Jalankan seed utama terlebih dahulu.`,
     );
+  }
+
+  let defaultBranchId = company.defaultBranchId;
+  if (!defaultBranchId) {
+    const branch = await prisma.branch.create({
+      data: {
+        companyId: company.id,
+        code: "PUSAT",
+        name: "Kantor Pusat",
+        status: "ACTIVE",
+        timezone: company.timezone,
+      },
+      select: { id: true },
+    });
+    await prisma.company.update({
+      where: { id: company.id },
+      data: { defaultBranchId: branch.id },
+    });
+    defaultBranchId = branch.id;
   }
 
   const warehouse =
@@ -192,6 +211,7 @@ async function main() {
         name: "Gudang Utama",
         isActive: true,
         isDefault: true,
+        branchId: defaultBranchId,
       },
       select: { id: true },
     }));

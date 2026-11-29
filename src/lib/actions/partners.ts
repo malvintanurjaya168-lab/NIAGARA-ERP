@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { ActionError, type ActionResult } from "@/lib/errors";
 
 const partnerSchema = z.object({
@@ -40,6 +41,19 @@ const partnerSchema = z.object({
   notes: z.preprocess(
     (value) => (value === null || value === "" ? undefined : value),
     z.string().trim().max(1000, "Catatan maksimal 1000 karakter.").optional(),
+  ),
+  npwp: z.preprocess(
+    (value) => (value === null || value === "" ? undefined : value),
+    z
+      .string()
+      .trim()
+      .max(30, "NPWP maksimal 30 karakter.")
+      .regex(/^[0-9.\-]+$/, "Format NPWP tidak valid.")
+      .optional(),
+  ),
+  pph23Exempt: z.preprocess(
+    (value) => value === "on" || value === "true" || value === true,
+    z.boolean(),
   ),
 });
 
@@ -106,6 +120,8 @@ export async function createPartnerAction(
       email: formData.get("email"),
       address: formData.get("address"),
       notes: formData.get("notes"),
+      npwp: formData.get("npwp"),
+      pph23Exempt: formData.get("pph23Exempt"),
     });
     if (!parsed.success) return validationError(parsed.error);
 
@@ -116,19 +132,44 @@ export async function createPartnerAction(
       if (conflict) return conflict;
     }
 
-    const partner = await prisma.businessPartner.create({
-      data: {
-        companyId: user.companyId,
-        name: data.name,
-        code: data.code || null,
-        partnerType: data.partnerType,
-        phone: data.phone || null,
-        email: data.email || null,
-        address: data.address || null,
-        notes: data.notes || null,
-        isActive: true,
-      },
-      select: { id: true, name: true },
+    const partner = await prisma.$transaction(async (tx) => {
+      const created = await tx.businessPartner.create({
+        data: {
+          companyId: user.companyId,
+          name: data.name,
+          code: data.code || null,
+          partnerType: data.partnerType,
+          phone: data.phone || null,
+          email: data.email || null,
+          address: data.address || null,
+          notes: data.notes || null,
+          npwp: data.npwp || null,
+          pph23Exempt: data.pph23Exempt,
+          isActive: true,
+        },
+        select: { id: true, name: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "BusinessPartner",
+        entityId: created.id,
+        description: `Mitra "${created.name}" ditambahkan.`,
+        after: {
+          name: data.name,
+          code: data.code || null,
+          partnerType: data.partnerType,
+          phone: data.phone || null,
+          email: data.email || null,
+          address: data.address || null,
+          notes: data.notes || null,
+          npwp: data.npwp || null,
+          pph23Exempt: data.pph23Exempt,
+          isActive: true,
+        },
+      });
+
+      return created;
     });
 
     revalidatePartners();
@@ -157,6 +198,8 @@ export async function updatePartnerAction(
       email: formData.get("email"),
       address: formData.get("address"),
       notes: formData.get("notes"),
+      npwp: formData.get("npwp"),
+      pph23Exempt: formData.get("pph23Exempt"),
     });
     if (!parsed.success) return validationError(parsed.error);
 
@@ -164,7 +207,18 @@ export async function updatePartnerAction(
 
     const existing = await prisma.businessPartner.findFirst({
       where: { id: data.partnerId, companyId: user.companyId },
-      select: { id: true },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        partnerType: true,
+        phone: true,
+        email: true,
+        address: true,
+        notes: true,
+        npwp: true,
+        pph23Exempt: true,
+      },
     });
     if (!existing) {
       throw new ActionError("Mitra tidak ditemukan.", "NOT_FOUND");
@@ -179,18 +233,53 @@ export async function updatePartnerAction(
       if (conflict) return conflict;
     }
 
-    const partner = await prisma.businessPartner.update({
-      where: { id: data.partnerId },
-      data: {
-        name: data.name,
-        code: data.code || null,
-        partnerType: data.partnerType,
-        phone: data.phone || null,
-        email: data.email || null,
-        address: data.address || null,
-        notes: data.notes || null,
-      },
-      select: { id: true, name: true },
+    const partner = await prisma.$transaction(async (tx) => {
+      const updated = await tx.businessPartner.update({
+        where: { id: data.partnerId },
+        data: {
+          name: data.name,
+          code: data.code || null,
+          partnerType: data.partnerType,
+          phone: data.phone || null,
+          email: data.email || null,
+          address: data.address || null,
+          notes: data.notes || null,
+          npwp: data.npwp || null,
+          pph23Exempt: data.pph23Exempt,
+        },
+        select: { id: true, name: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "BusinessPartner",
+        entityId: data.partnerId,
+        description: `Mitra "${updated.name}" diperbarui.`,
+        before: {
+          name: existing.name,
+          code: existing.code,
+          partnerType: existing.partnerType,
+          phone: existing.phone,
+          email: existing.email,
+          address: existing.address,
+          notes: existing.notes,
+          npwp: existing.npwp,
+          pph23Exempt: existing.pph23Exempt,
+        },
+        after: {
+          name: data.name,
+          code: data.code || null,
+          partnerType: data.partnerType,
+          phone: data.phone || null,
+          email: data.email || null,
+          address: data.address || null,
+          notes: data.notes || null,
+          npwp: data.npwp || null,
+          pph23Exempt: data.pph23Exempt,
+        },
+      });
+
+      return updated;
     });
 
     revalidatePartners();
@@ -224,9 +313,20 @@ export async function activatePartnerAction(
       throw new ActionError("Mitra sudah aktif.", "CONFLICT");
     }
 
-    await prisma.businessPartner.update({
-      where: { id: partner.id },
-      data: { isActive: true },
+    await prisma.$transaction(async (tx) => {
+      await tx.businessPartner.update({
+        where: { id: partner.id },
+        data: { isActive: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "ACTIVATE",
+        entityType: "BusinessPartner",
+        entityId: partner.id,
+        description: `Mitra "${partner.name}" diaktifkan kembali.`,
+        before: { isActive: false },
+        after: { isActive: true },
+      });
     });
 
     revalidatePartners();
@@ -260,9 +360,20 @@ export async function deactivatePartnerAction(
       throw new ActionError("Mitra sudah nonaktif.", "CONFLICT");
     }
 
-    await prisma.businessPartner.update({
-      where: { id: partner.id },
-      data: { isActive: false },
+    await prisma.$transaction(async (tx) => {
+      await tx.businessPartner.update({
+        where: { id: partner.id },
+        data: { isActive: false },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "DEACTIVATE",
+        entityType: "BusinessPartner",
+        entityId: partner.id,
+        description: `Mitra "${partner.name}" dinonaktifkan.`,
+        before: { isActive: true },
+        after: { isActive: false },
+      });
     });
 
     revalidatePartners();

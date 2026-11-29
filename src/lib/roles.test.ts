@@ -86,3 +86,37 @@ describe("partner permissions", () => {
     expect(can("CASHIER", "partners.manage")).toBe(false);
   });
 });
+
+describe("journal permissions", () => {
+  it("OWNER, MANAGER, and FINANCE can view journals", () => {
+    expect(can("OWNER", "journals.view")).toBe(true);
+    expect(can("MANAGER", "journals.view")).toBe(true);
+    expect(can("FINANCE", "journals.view")).toBe(true);
+  });
+
+  it("INVENTORY_STAFF and CASHIER cannot view journals", () => {
+    expect(can("INVENTORY_STAFF", "journals.view")).toBe(false);
+    expect(can("CASHIER", "journals.view")).toBe(false);
+  });
+
+  it("only OWNER can manage account mappings via accounts.manage", () => {
+    expect(can("OWNER", "accounts.manage")).toBe(true);
+    expect(can("MANAGER", "accounts.manage")).toBe(false);
+    expect(can("FINANCE", "accounts.manage")).toBe(false);
+    expect(can("INVENTORY_STAFF", "accounts.manage")).toBe(false);
+    expect(can("CASHIER", "accounts.manage")).toBe(false);
+  });
+});
+
+describe("audit log permissions", () => {
+  it("OWNER, MANAGER, and FINANCE can view audit logs", () => {
+    expect(can("OWNER", "audit.view")).toBe(true);
+    expect(can("MANAGER", "audit.view")).toBe(true);
+    expect(can("FINANCE", "audit.view")).toBe(true);
+  });
+
+  it("INVENTORY_STAFF and CASHIER cannot view audit logs", () => {
+    expect(can("INVENTORY_STAFF", "audit.view")).toBe(false);
+    expect(can("CASHIER", "audit.view")).toBe(false);
+  });
+});

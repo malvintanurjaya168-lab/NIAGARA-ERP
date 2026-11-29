@@ -21,12 +21,92 @@ export const SALE_STATUS_LABELS: Record<string, string> = {
   VOIDED: "Dibatalkan",
 };
 
+export const JOURNAL_SOURCE_LABELS: Record<string, string> = {
+  SALE: "Penjualan",
+  SALE_VOID: "Pembatalan Penjualan",
+  PURCHASE_RECEIPT: "Penerimaan Pembelian",
+  EXPENSE: "Pengeluaran",
+  EXPENSE_VOID: "Pembatalan Pengeluaran",
+  SUPPLIER_PAYMENT: "Pembayaran Supplier",
+  SUPPLIER_PAYMENT_VOID: "Pembatalan Pembayaran Supplier",
+  OPENING_BALANCE: "Saldo Awal",
+  OPENING_BALANCE_VOID: "Pembatalan Saldo Awal",
+  FIXED_ASSET: "Aset Tetap",
+  FIXED_ASSET_DEPRECIATION: "Penyusutan Aset Tetap",
+  FIXED_ASSET_DISPOSAL: "Pelepasan Aset Tetap",
+};
+
+export const OPENING_BALANCE_STATUS_LABELS: Record<string, string> = {
+  DRAFT: "Draft",
+  POSTED: "Tercatat",
+  VOIDED: "Void",
+  CANCELLED: "Dibatalkan",
+};
+
+export const EXPENSE_STATUS_LABELS: Record<string, string> = {
+  DRAFT: "Draft",
+  POSTED: "Tercatat",
+  VOIDED: "Void",
+  CANCELLED: "Dibatalkan",
+};
+
+export const SUPPLIER_PAYMENT_STATUS_LABELS: Record<string, string> = {
+  DRAFT: "Draft",
+  POSTED: "Tercatat",
+  VOIDED: "Void",
+  CANCELLED: "Dibatalkan",
+};
+
+export const JOURNAL_STATUS_LABELS: Record<string, string> = {
+  POSTED: "Tercatat",
+};
+
+export const AUDIT_ACTION_LABELS: Record<string, string> = {
+  CREATE: "Dibuat",
+  UPDATE: "Diubah",
+  DELETE: "Dihapus",
+  ACTIVATE: "Diaktifkan",
+  DEACTIVATE: "Dinonaktifkan",
+  VOID: "Void",
+  SUBMIT: "Dikirim",
+  CANCEL: "Dibatalkan",
+  RECEIVE: "Diterima",
+  COMPLETE: "Diselesaikan",
+  POST: "Diposting",
+  APPROVE: "Disetujui",
+};
+
+export const AUDIT_ENTITY_LABELS: Record<string, string> = {
+  Sale: "Penjualan",
+  Purchase: "Pembelian",
+  PurchaseReceipt: "Penerimaan Pembelian",
+  StockTransfer: "Transfer Stok",
+  StockOpnameSession: "Stock Opname",
+  Product: "Produk",
+  ProductUnit: "Satuan Produk",
+  Category: "Kategori",
+  BusinessPartner: "Mitra Usaha",
+  Account: "Akun",
+  AccountMapping: "Pemetaan Akun Jurnal",
+  JournalEntry: "Jurnal",
+  Warehouse: "Gudang",
+  Expense: "Pengeluaran",
+  SupplierPayment: "Pembayaran Supplier",
+  SupplierPaymentAllocation: "Alokasi Pembayaran Supplier",
+  User: "Pengguna",
+  Company: "Perusahaan",
+  CostingConfig: "Konfigurasi Costing",
+};
+
 export const MOVEMENT_LABELS: Record<string, string> = {
   STOCK_IN: "Stok Masuk",
   STOCK_OUT: "Stok Keluar",
   ADJUSTMENT: "Penyesuaian",
   SALE: "Penjualan",
   SALE_VOID: "Pembatalan Penjualan",
+  TRANSFER_OUT: "Transfer Keluar",
+  TRANSFER_IN: "Transfer Masuk",
+  PURCHASE_IN: "Penerimaan Pembelian",
 };
 
 export const STOCK_MOVEMENT_FILTERS = [
@@ -36,6 +116,9 @@ export const STOCK_MOVEMENT_FILTERS = [
   "ADJUSTMENT",
   "SALE",
   "SALE_VOID",
+  "TRANSFER_OUT",
+  "TRANSFER_IN",
+  "PURCHASE_IN",
 ] as const;
 
 export type StockMovementFilter = (typeof STOCK_MOVEMENT_FILTERS)[number];
@@ -46,6 +129,9 @@ export const MOVEMENT_TONES: Record<string, string> = {
   ADJUSTMENT: "bg-sky-500/10 text-sky-700 border-sky-500/20",
   SALE: "bg-primary/10 text-primary border-primary/20",
   SALE_VOID: "bg-rose-500/10 text-rose-700 border-rose-500/20",
+  TRANSFER_OUT: "bg-violet-500/10 text-violet-700 border-violet-500/20",
+  TRANSFER_IN: "bg-teal-500/10 text-teal-700 border-teal-500/20",
+  PURCHASE_IN: "bg-emerald-500/10 text-emerald-700 border-emerald-500/20",
 };
 
 export const STOCK_STATUS = {

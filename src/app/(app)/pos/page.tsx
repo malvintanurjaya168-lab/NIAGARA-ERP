@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { PageHeader } from "@/components/shared/page-header";
 import { PosTerminal } from "@/components/pos/pos-terminal";
 import { requirePagePermission } from "@/lib/auth-guards";
-import { getPosCatalog, getPosWarehouses } from "@/lib/queries/pos";
+import { getPosCatalog, getPosCustomers, getPosWarehouses } from "@/lib/queries/pos";
 
 export const metadata: Metadata = { title: "Kasir" };
 
@@ -17,15 +17,16 @@ export default async function PosPage({
   const params = await searchParams;
   const requested = Array.isArray(params.gudang) ? params.gudang[0] : params.gudang;
 
-  const warehouses = await getPosWarehouses(user.companyId);
+  const warehouses = await getPosWarehouses(user.companyId, user);
   const selected =
     warehouses.find((warehouse) => warehouse.id === requested) ??
     warehouses.find((warehouse) => warehouse.isDefault) ??
     warehouses[0];
 
-  const products = selected
-    ? await getPosCatalog(user.companyId, selected.id)
-    : [];
+  const [products, customers] = await Promise.all([
+    selected ? getPosCatalog(user.companyId, selected.id, user) : Promise.resolve([]),
+    getPosCustomers(user.companyId),
+  ]);
 
   return (
     <div>
@@ -37,6 +38,7 @@ export default async function PosPage({
       <PosTerminal
         products={products}
         warehouses={warehouses}
+        customers={customers}
         selectedWarehouseId={selected?.id ?? ""}
       />
     </div>

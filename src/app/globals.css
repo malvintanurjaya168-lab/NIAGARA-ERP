@@ -98,6 +98,12 @@
   --sidebar-accent-foreground: #f0fbf8;
   --sidebar-border: #1c4a4b;
   --sidebar-ring: #65c9ae;
+
+  /* Unified login wave gradient stops (left dark panel → right panel). */
+  --wave-c0: #8fe0cd;
+  --wave-c1: #65c9ae;
+  --wave-c2: #168f82;
+  --wave-c3: #0e7a6d;
 }
 
 .dark {
@@ -128,6 +134,12 @@
   --sidebar-accent-foreground: #f0fbf8;
   --sidebar-border: #17494a;
   --sidebar-ring: #65c9ae;
+
+  /* Dark mode: right panel is dark too, so wave stops brighten to mint. */
+  --wave-c0: #8fe0cd;
+  --wave-c1: #65c9ae;
+  --wave-c2: #7fd9c6;
+  --wave-c3: #a9ecd9;
 }
 
 @layer base {
@@ -208,6 +220,158 @@
 
   .ring-hairline {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 90%, transparent);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Ambient login background — slow decorative drift only.             */
+/* Ownership: CSS owns these simple gradient/particle motions;        */
+/* Anime.js owns the SVG wave timeline; Motion owns UI interactions.  */
+/* ------------------------------------------------------------------ */
+
+@keyframes ambient-drift {
+  0%,
+  100% {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(3%, 3%, 0) scale(1.07);
+  }
+}
+
+.ambient-glow-left {
+  background-image: radial-gradient(
+    42% 38% at 28% 18%,
+    rgb(101 201 174 / 0.16) 0%,
+    transparent 68%
+  );
+  animation: ambient-drift 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ambient-glow-right {
+  background-image: radial-gradient(
+    48% 42% at 72% 30%,
+    rgb(22 143 130 / 0.09) 0%,
+    transparent 70%
+  );
+  animation: ambient-drift 19s ease-in-out infinite reverse;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-glow-left,
+  .ambient-glow-right {
+    animation: none !important;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Left login panel — moving ambient light. Two broad radial sources   */
+/* drift diagonally on independent loops with opacity breathing.       */
+/* Clipped to the panel; static (still visible) under reduced motion.  */
+/* ------------------------------------------------------------------ */
+
+@keyframes ambient-light-a {
+  0%,
+  100% {
+    transform: translate3d(-9%, -6%, 0) scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(11%, 8%, 0) scale(1.18);
+    opacity: 1;
+  }
+}
+
+@keyframes ambient-light-b {
+  0%,
+  100% {
+    transform: translate3d(8%, 5%, 0) scale(1.12);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(-11%, -8%, 0) scale(0.96);
+    opacity: 0.5;
+  }
+}
+
+.ambient-light-a {
+  background-image:
+    radial-gradient(46% 40% at 16% 10%, rgb(101 201 174 / 0.4) 0%, transparent 62%),
+    radial-gradient(34% 30% at 84% 80%, rgb(22 143 130 / 0.3) 0%, transparent 60%),
+    radial-gradient(30% 26% at 60% 30%, rgb(45 170 140 / 0.22) 0%, transparent 62%);
+  mix-blend-mode: screen;
+  animation: ambient-light-a 14s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-light-b {
+  background-image:
+    radial-gradient(40% 34% at 80% 16%, rgb(45 170 140 / 0.32) 0%, transparent 60%),
+    radial-gradient(32% 28% at 20% 84%, rgb(101 201 174 / 0.26) 0%, transparent 62%),
+    radial-gradient(26% 22% at 45% 65%, rgb(22 143 130 / 0.2) 0%, transparent 60%);
+  mix-blend-mode: screen;
+  animation: ambient-light-b 18s ease-in-out infinite reverse;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-light-a,
+  .ambient-light-b {
+    animation: none !important;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* First-paint intro gate.                                            */
+/* A synchronous beforeInteractive script sets data-intro on <html>   */
+/* before first paint:                                                */
+/*   pending → static splash visible, page content hidden             */
+/*   done    → splash hidden, page visible                            */
+/*   (unset, e.g. no JS) → fail-open: page visible, splash hidden     */
+/* ------------------------------------------------------------------ */
+
+#niagara-splash {
+  display: none;
+}
+
+html[data-intro="pending"] #niagara-splash {
+  display: flex;
+}
+
+html[data-intro="pending"] #niagara-page {
+  visibility: hidden;
+}
+
+/* ------------------------------------------------------------------ */
+/* Theme transition — scoped to the brief `theme-animating` window     */
+/* added by ThemeToggle around a light/dark switch. Colors, borders,   */
+/* fills and strokes cross-fade together; layout properties are never  */
+/* transitioned, so there are no shifts or flicker.                    */
+/* ------------------------------------------------------------------ */
+
+html.theme-animating,
+html.theme-animating *,
+html.theme-animating *::before,
+html.theme-animating *::after {
+  transition-property:
+    background-color,
+    border-color,
+    color,
+    fill,
+    stroke,
+    box-shadow !important;
+  transition-duration: 300ms !important;
+  transition-timing-function: ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-animating,
+  html.theme-animating *,
+  html.theme-animating *::before,
+  html.theme-animating *::after {
+    transition: none !important;
   }
 }
 

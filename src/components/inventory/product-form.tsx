@@ -45,6 +45,8 @@ export interface ProductFormValues {
   stockQuantity: number;
   minimumStock: number;
   isActive: boolean;
+  taxCategory?: string;
+  priceIncludesVat?: boolean;
   units?: ProductUnitInfo[];
 }
 
@@ -446,6 +448,39 @@ export function ProductForm({
           </ul>
         )}
         <FieldError messages={errors?.units} />
+      </div>
+
+      <div className="grid gap-4 rounded-xl border border-border/80 p-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="taxCategory">Kategori Pajak (PPN)</Label>
+          <Select
+            name="taxCategory"
+            defaultValue={product?.taxCategory ?? "STANDARD"}
+          >
+            <SelectTrigger id="taxCategory" className="h-9">
+              <SelectValue placeholder="Pilih kategori…" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="STANDARD">Baku (PPN 11%)</SelectItem>
+              <SelectItem value="LUXURY">Mewah (PPN 12%)</SelectItem>
+              <SelectItem value="EXEMPT">Bebas PPN</SelectItem>
+              <SelectItem value="NON_TAXABLE">Tidak kena PPN</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-[10.5px] text-muted-foreground">
+            Hanya berlaku jika perusahaan berstatus PKP. Perubahan tidak
+            menghitung ulang transaksi lama.
+          </p>
+        </div>
+        <label className="flex w-fit cursor-pointer items-center gap-2 self-end rounded-lg border border-border bg-muted/30 px-3 py-2">
+          <input
+            type="checkbox"
+            name="priceIncludesVat"
+            defaultChecked={product?.priceIncludesVat ?? false}
+            className="size-3.5 accent-primary"
+          />
+          <span className="text-[12px] font-medium">Harga sudah termasuk PPN</span>
+        </label>
       </div>
 
       <label className="flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2">

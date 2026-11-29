@@ -12,6 +12,7 @@ export type CurrentUser = {
   email: string;
   role: import("@/lib/roles").Role;
   isActive: boolean;
+  defaultBranchId: string | null;
   company: {
     id: string;
     name: string;
@@ -19,6 +20,7 @@ export type CurrentUser = {
     currency: string;
     timezone: string;
     fiscalYearStartMonth: number;
+    defaultBranchId: string | null;
   };
 };
 
@@ -40,6 +42,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
       email: true,
       role: true,
       isActive: true,
+      defaultBranchId: true,
       company: {
         select: {
           id: true,
@@ -48,6 +51,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
           currency: true,
           timezone: true,
           fiscalYearStartMonth: true,
+          defaultBranchId: true,
         },
       },
     },

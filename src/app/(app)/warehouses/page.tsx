@@ -19,8 +19,8 @@ export default async function WarehousesPage() {
   const canManage = can(user.role, "warehouses.manage");
 
   const [stats, list] = await Promise.all([
-    getWarehouseStats(user.companyId),
-    getWarehouseList({ companyId: user.companyId, pageSize: 100 }),
+    getWarehouseStats(user.companyId, user),
+    getWarehouseList({ companyId: user.companyId, user, pageSize: 100 }),
   ]);
 
   return (

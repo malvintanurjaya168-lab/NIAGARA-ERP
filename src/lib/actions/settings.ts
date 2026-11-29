@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireActionUser } from "@/lib/auth-guards";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { ActionError, type ActionResult } from "@/lib/errors";
 
 const optionalText = (max: number) =>
@@ -81,16 +82,46 @@ export async function updateCompanyAction(
 
     if (!parsed.success) return validationError(parsed.error);
 
-    await prisma.company.update({
+    const before = await prisma.company.findUnique({
       where: { id: user.companyId },
-      data: {
-        name: parsed.data.name,
-        businessType: parsed.data.businessType ?? null,
-        address: parsed.data.address ?? null,
-        contactEmail: parsed.data.contactEmail ?? null,
-        phone: parsed.data.phone ?? null,
-        fiscalYearStartMonth: parsed.data.fiscalYearStartMonth,
+      select: {
+        name: true,
+        businessType: true,
+        address: true,
+        contactEmail: true,
+        phone: true,
+        fiscalYearStartMonth: true,
       },
+    });
+
+    await prisma.$transaction(async (tx) => {
+      await tx.company.update({
+        where: { id: user.companyId },
+        data: {
+          name: parsed.data.name,
+          businessType: parsed.data.businessType ?? null,
+          address: parsed.data.address ?? null,
+          contactEmail: parsed.data.contactEmail ?? null,
+          phone: parsed.data.phone ?? null,
+          fiscalYearStartMonth: parsed.data.fiscalYearStartMonth,
+        },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Company",
+        entityId: user.companyId,
+        description: "Profil perusahaan diperbarui.",
+        before: before ?? undefined,
+        after: {
+          name: parsed.data.name,
+          businessType: parsed.data.businessType ?? null,
+          address: parsed.data.address ?? null,
+          contactEmail: parsed.data.contactEmail ?? null,
+          phone: parsed.data.phone ?? null,
+          fiscalYearStartMonth: parsed.data.fiscalYearStartMonth,
+        },
+      });
     });
 
     revalidatePath("/", "layout");
@@ -161,9 +192,20 @@ export async function changeOwnPasswordAction(
     }
 
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+
+      // Credentials are never logged — record only that the password changed.
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "User",
+        entityId: user.id,
+        description: "Kata sandi sendiri diubah.",
+        metadata: { ownPasswordChange: true },
+      });
     });
 
     return { ok: true, message: "Kata sandi berhasil diubah." };

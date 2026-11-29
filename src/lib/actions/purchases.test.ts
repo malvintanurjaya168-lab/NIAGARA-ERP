@@ -9,9 +9,16 @@ import {
 } from "@/lib/actions/purchases";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
+  accountRows,
+  companyTaxProfileRows,
   costBalanceRows,
   costLayerRows,
   fakeInventoryPrisma,
+  journalEntryLineRows,
+  journalEntryRows,
+  JOURNAL_TEST_ACCOUNTS,
+  makeAccount,
+  makeJournalSeed,
   makeProduct,
   makeProductStock,
   makeProductUnit,
@@ -24,6 +31,7 @@ import {
   purchaseRows,
   resetInventoryRows,
   stockMovementRows,
+  taxAccountMappingRows,
 } from "@/test-utils/fake-inventory";
 import { makePartner, partnerRows } from "@/test-utils/fake-partners";
 
@@ -67,7 +75,13 @@ function itemsJson(items: Record<string, unknown>[]): string {
 }
 
 function seed() {
+  const journal = makeJournalSeed("co-a");
   resetInventoryRows({
+    userBranchAccesses: [
+      { companyId: "co-a", userId: "user-1", branchId: "branch-pusat" },
+    ],
+    accounts: journal.accounts,
+    accountMappings: journal.accountMappings,
     warehouses: [
       makeWarehouse({ id: WH, companyId: "co-a", code: "D", isDefault: true }),
       makeWarehouse({
@@ -623,5 +637,107 @@ describe("purchase receipt costing", () => {
     expect(balance.totalValue.toString()).toBe("200000");
     expect(balance.averageUnitCost.toString()).toBe("10000");
     expect(costLayerRows).toHaveLength(0);
+  });
+});
+
+describe("receivePurchaseAction input VAT", () => {
+  const IN_VAT = "99999999-0000-4000-8000-0000000000b1";
+
+  function seedPkpInputVat() {
+    accountRows.push(
+      makeAccount({
+        id: IN_VAT,
+        companyId: "co-a",
+        name: "PPN Masukan",
+        type: "ASSET",
+      }),
+    );
+    taxAccountMappingRows.push({
+      id: "map-in-vat",
+      companyId: "co-a",
+      purpose: "INPUT_VAT",
+      accountId: IN_VAT,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    companyTaxProfileRows.push({
+      id: "ctp-1",
+      companyId: "co-a",
+      pkpStatus: true,
+      pkpEffectiveDate: null,
+      isActive: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  }
+
+  function receiveFd(purchaseId: string, itemId: string, vat = true) {
+    return fd({
+      purchaseId,
+      clientRequestId: "99999999-1111-4999-8999-9999999999a1",
+      items: itemsJson([{ purchaseItemId: itemId, quantity: 2 }]),
+      inputVatAmount: "22000",
+      vatRecoverable: vat ? "on" : "",
+      taxInvoiceNumber: "010.000-24.00000001",
+      taxInvoiceDate: "2026-11-01",
+    });
+  }
+
+  it("posts Dr INPUT_VAT / splits payable when PKP and recoverable", async () => {
+    seedPkpInputVat();
+    const purchaseId = await createOrderedPurchase();
+    const itemId = purchaseItemRows[0].id;
+
+    const result = await receivePurchaseAction(
+      undefined,
+      receiveFd(purchaseId, itemId),
+    );
+    expect(result.ok).toBe(true);
+
+    // 2 karton x 10 x 10000 = 200.000 receipt value; +22.000 PPN = 222.000 payable.
+    const receipt = purchaseReceiptRows[0];
+    expect(receipt.inputVatAmount?.toString()).toBe("22000");
+    expect(receipt.vatRecoverable).toBe(true);
+
+    const journal = journalEntryRows.find(
+      (j) => j.sourceType === "PURCHASE_RECEIPT",
+    );
+    expect(journal).toBeDefined();
+    const lines = journalEntryLineRows.filter(
+      (l) => l.journalEntryId === journal!.id,
+    );
+    const byAccount = new Map(lines.map((l) => [l.accountId, l]));
+
+    expect(byAccount.get(JOURNAL_TEST_ACCOUNTS.INVENTORY)!.debit.toString()).toBe("200000");
+    expect(byAccount.get(IN_VAT)!.debit.toString()).toBe("22000");
+    expect(byAccount.get(JOURNAL_TEST_ACCOUNTS.PAYABLE)!.credit.toString()).toBe("222000");
+
+    const totalDebit = lines.reduce((s, l) => s.add(l.debit), new Prisma.Decimal(0));
+    const totalCredit = lines.reduce((s, l) => s.add(l.credit), new Prisma.Decimal(0));
+    expect(totalDebit.toString()).toBe(totalCredit.toString());
+  });
+
+  it("capitalizes input VAT into inventory when company is not PKP", async () => {
+    const purchaseId = await createOrderedPurchase();
+    const itemId = purchaseItemRows[0].id;
+
+    const result = await receivePurchaseAction(
+      undefined,
+      receiveFd(purchaseId, itemId),
+    );
+    expect(result.ok).toBe(true);
+
+    const journal = journalEntryRows.find(
+      (j) => j.sourceType === "PURCHASE_RECEIPT",
+    );
+    const lines = journalEntryLineRows.filter(
+      (l) => l.journalEntryId === journal!.id,
+    );
+    const byAccount = new Map(lines.map((l) => [l.accountId, l]));
+
+    // No INPUT_VAT line; full 222.000 debited to inventory, 222.000 credited payable.
+    expect(lines.find((l) => l.debit.toString() === "22000")).toBeUndefined();
+    expect(byAccount.get(JOURNAL_TEST_ACCOUNTS.INVENTORY)!.debit.toString()).toBe("222000");
+    expect(byAccount.get(JOURNAL_TEST_ACCOUNTS.PAYABLE)!.credit.toString()).toBe("222000");
   });
 });

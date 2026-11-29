@@ -17,7 +17,7 @@ export default async function NewPurchasePage() {
 
   const [suppliers, warehouses, products] = await Promise.all([
     getPurchaseSupplierOptions(user.companyId),
-    getWarehouseOptions(user.companyId),
+    getWarehouseOptions(user.companyId, user),
     getPurchaseProductOptions(user.companyId),
   ]);
 

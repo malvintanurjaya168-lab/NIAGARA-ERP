@@ -42,13 +42,13 @@ export default async function ProductDetailPage({
 }) {
   const user = await requirePagePermission("inventory.view");
   const { id } = await params;
-  const product = await getProductDetail(user.companyId, id);
+  const product = await getProductDetail(user.companyId, id, user);
 
   if (!product) notFound();
 
   const canManage = can(user.role, "inventory.manage");
   const warehouseStocks = canManage
-    ? await getProductWarehouseStocks(user.companyId, product.id)
+    ? await getProductWarehouseStocks(user.companyId, product.id, user)
     : [];
   const margin =
     product.sellingPrice > 0

@@ -8,6 +8,13 @@ import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { todayKey } from "@/lib/periods";
 import { resolveUnit, toBaseQuantity, type UnitLike } from "@/lib/units";
+import { auditActor, writeAuditLog } from "@/lib/audit";
+import {
+  assertWarehousesNotCounting,
+  lockWarehouseKeys,
+} from "@/lib/stock";
+import { assertWarehouseBranchAccess } from "@/lib/branch-access";
+import type { CurrentUser } from "@/lib/auth-guards";
 
 const transferItemSchema = z.object({
   productId: z.string().uuid("Produk tidak valid."),
@@ -118,10 +125,11 @@ async function nextTransferNumber(
 
 async function assertTransferableWarehouses(
   tx: Prisma.TransactionClient,
-  companyId: string,
+  user: CurrentUser,
   fromWarehouseId: string,
   toWarehouseId: string,
 ) {
+  const companyId = user.companyId;
   if (fromWarehouseId === toWarehouseId) {
     throw new ActionError(
       "Gudang asal dan tujuan tidak boleh sama.",
@@ -149,6 +157,14 @@ async function assertTransferableWarehouses(
       "BUSINESS",
     );
   }
+
+  // Both the source and destination branches must be writable by the actor.
+  await assertWarehouseBranchAccess(tx, user, fromWarehouseId, {
+    forWrite: true,
+  });
+  await assertWarehouseBranchAccess(tx, user, toWarehouseId, {
+    forWrite: true,
+  });
 }
 
 export async function createTransferAction(
@@ -197,7 +213,7 @@ export async function createTransferAction(
         transfer = await prisma.$transaction(async (tx) => {
           await assertTransferableWarehouses(
             tx,
-            user.companyId,
+            user,
             data.fromWarehouseId,
             data.toWarehouseId,
           );
@@ -251,7 +267,7 @@ export async function createTransferAction(
 
           const transferNumber = await nextTransferNumber(tx, user.companyId);
 
-          return tx.stockTransfer.create({
+          const created = await tx.stockTransfer.create({
             data: {
               companyId: user.companyId,
               transferNumber,
@@ -272,6 +288,28 @@ export async function createTransferAction(
             },
             select: { id: true, transferNumber: true },
           });
+
+          await writeAuditLog(tx, user.companyId, auditActor(user), {
+            action: "CREATE",
+            entityType: "StockTransfer",
+            entityId: created.id,
+            description: `Draft transfer ${created.transferNumber} dibuat.`,
+            after: {
+              transferNumber: created.transferNumber,
+              fromWarehouseId: data.fromWarehouseId,
+              toWarehouseId: data.toWarehouseId,
+              status: "DRAFT",
+              note: data.note || null,
+              items: lines.map((line) => ({
+                productId: line.productId,
+                unit: line.unit.label,
+                enteredQuantity: Number(line.quantity),
+                baseQuantity: Number(line.baseQuantity),
+              })),
+            },
+          });
+
+          return created;
         });
         break;
       } catch (error) {
@@ -320,6 +358,7 @@ export async function completeTransferAction(
         select: {
           id: true,
           status: true,
+          transferNumber: true,
           fromWarehouseId: true,
           toWarehouseId: true,
           items: {
@@ -343,10 +382,21 @@ export async function completeTransferAction(
 
       await assertTransferableWarehouses(
         tx,
-        user.companyId,
+        user,
         transfer.fromWarehouseId,
         transfer.toWarehouseId,
       );
+
+      // Both warehouses must be free of active stock-opname counts. Sorted
+      // inside lockWarehouseKeys keeps lock ordering deadlock-free.
+      await lockWarehouseKeys(tx, user.companyId, [
+        transfer.fromWarehouseId,
+        transfer.toWarehouseId,
+      ]);
+      await assertWarehousesNotCounting(tx, user.companyId, [
+        transfer.fromWarehouseId,
+        transfer.toWarehouseId,
+      ]);
 
       // Claim the transfer atomically: only a DRAFT row can transition, so
       // concurrent completion attempts lose the race here.
@@ -483,6 +533,26 @@ export async function completeTransferAction(
           },
         });
       }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "COMPLETE",
+        entityType: "StockTransfer",
+        entityId: transfer.id,
+        description: `Transfer ${transfer.transferNumber} diselesaikan.`,
+        before: { status: "DRAFT" },
+        after: {
+          status: "COMPLETED",
+          items: items.map((item) => ({
+            productId: item.productId,
+            quantity: Number(item.quantity),
+          })),
+        },
+        metadata: {
+          transferNumber: transfer.transferNumber,
+          fromWarehouseId: transfer.fromWarehouseId,
+          toWarehouseId: transfer.toWarehouseId,
+        },
+      });
     });
 
     revalidateTransfers(transferId);
@@ -503,30 +573,43 @@ export async function cancelTransferAction(
 
     const { transferId } = parsed.data;
 
-    const result = await prisma.stockTransfer.updateMany({
-      where: {
-        id: transferId,
-        companyId: user.companyId,
-        status: "DRAFT",
-      },
-      data: { status: "CANCELLED", cancelledAt: new Date() },
-    });
-
-    if (result.count === 0) {
-      const existing = await prisma.stockTransfer.findFirst({
+    await prisma.$transaction(async (tx) => {
+      const transfer = await tx.stockTransfer.findFirst({
         where: { id: transferId, companyId: user.companyId },
-        select: { status: true },
+        select: { id: true, status: true, transferNumber: true },
       });
-      if (!existing) {
-        throw new ActionError("Transfer tidak ditemukan.", "NOT_FOUND");
+
+      const result = await tx.stockTransfer.updateMany({
+        where: {
+          id: transferId,
+          companyId: user.companyId,
+          status: "DRAFT",
+        },
+        data: { status: "CANCELLED", cancelledAt: new Date() },
+      });
+
+      if (result.count === 0) {
+        if (!transfer) {
+          throw new ActionError("Transfer tidak ditemukan.", "NOT_FOUND");
+        }
+        throw new ActionError(
+          transfer.status === "COMPLETED"
+            ? "Transfer yang sudah selesai tidak dapat dibatalkan. Buat transfer balik untuk koreksi."
+            : "Transfer ini sudah dibatalkan.",
+          "CONFLICT",
+        );
       }
-      throw new ActionError(
-        existing.status === "COMPLETED"
-          ? "Transfer yang sudah selesai tidak dapat dibatalkan. Buat transfer balik untuk koreksi."
-          : "Transfer ini sudah dibatalkan.",
-        "CONFLICT",
-      );
-    }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CANCEL",
+        entityType: "StockTransfer",
+        entityId: transferId,
+        description: `Draft transfer ${transfer?.transferNumber ?? transferId} dibatalkan.`,
+        before: { status: "DRAFT" },
+        after: { status: "CANCELLED" },
+        metadata: { transferNumber: transfer?.transferNumber ?? null },
+      });
+    });
 
     revalidateTransfers(transferId);
     return { ok: true, message: "Draft transfer dibatalkan." };

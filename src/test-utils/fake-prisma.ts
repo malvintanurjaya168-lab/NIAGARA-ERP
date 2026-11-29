@@ -138,6 +138,9 @@ interface FakePrismaClient {
       data: Partial<FakeAccountRow>;
     }): Promise<unknown>;
   };
+  auditLog: {
+    create(args: { data: Record<string, unknown> }): Promise<unknown>;
+  };
   $transaction(
     callback: (tx: FakePrismaClient) => Promise<unknown> | unknown,
   ): Promise<unknown>;
@@ -184,6 +187,11 @@ export const fakePrisma: FakePrismaClient = {
       }
       Object.assign(row, args.data, { updatedAt: new Date() });
       return decorate(row);
+    },
+  },
+  auditLog: {
+    async create(args: { data: Record<string, unknown> }) {
+      return { id: `audit-${++idCounter}`, ...args.data };
     },
   },
   $transaction(callback) {

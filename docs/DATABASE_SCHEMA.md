@@ -139,6 +139,10 @@ Header transaksi penjualan.
 | `void_reason` | `text` | ya | — | Alasan pembatalan. |
 | `client_request_id` | `text` | ya | — | Idempotency key dari POS; unik per perusahaan. |
 | `warehouse_id` | `uuid` | ya | — | FK komposit `(company_id, warehouse_id)` → `warehouses(company_id, id)`, `RESTRICT`; gudang asal stok. Diisi backfill ke gudang default untuk data lama. |
+| `customer_id` | `uuid` | ya | — | FK komposit `(company_id, customer_id)` → `business_partners(company_id, id)`, `RESTRICT`. Pelanggan opsional (walk-in didukung); hanya mitra `CUSTOMER`/`BOTH` aktif se-company yang boleh dipilih. |
+| `customer_name_snapshot` | `text` | ya | — | Nama pelanggan saat checkout; invoice tidak berubah saat mitra diedit. |
+| `customer_address_snapshot` | `text` | ya | — | Alamat pelanggan saat checkout. |
+| `customer_npwp_snapshot` | `text` | ya | — | NPWP pelanggan saat checkout. |
 | `created_at` | `timestamptz(6)` | tidak | `now()` | Waktu dibuat. |
 
 Catatan: PostgreSQL mengizinkan banyak nilai `NULL` pada unique index
@@ -396,6 +400,141 @@ mungkin berubah/nonaktif kemudian. Unik `(receipt_id, purchase_item_id)`.
 | `base_quantity` | `decimal(18,3)` | tidak | — | Jumlah diterima dalam satuan dasar. |
 | `created_at` | `timestamptz(6)` | tidak | `now()` | Audit. |
 
+## Modul pajak (Step 11)
+
+Sembilan tabel baru ditambahkan oleh migrasi `20261205000000_add_tax_automation`.
+Aturan statistik bersifat global (tanpa `company_id`) di `tax_rules`; konfigurasi
+perusahaan berada di `company_tax_profiles` dan `tax_account_mappings`.
+
+| Tabel | Isi |
+| --- | --- |
+| `company_tax_profiles` | Profil WP perusahaan: status PKP, rezim PPh Final, input turnover eksternal yang dikonfirmasi OWNER. Satu baris per company (`company_id` unique). |
+| `tax_rules` | Registry aturan statistik global berversi dan berjangka efektif. **Unique key: `(tax_type, object_key, version)`** — satu versi aturan dapat mencakup beberapa objek (mis. PPN_OUTPUT STANDARD & LUXURY); `rule_key` hanya label kelompok. Index `(tax_type, object_key, effective_from)` untuk resolusi. |
+| `tax_account_mappings` | Pemetaan 8 tujuan akun pajak per company (`purpose` unique per company). Tujuan: `OUTPUT_VAT`, `INPUT_VAT`, `PPH_FINAL_EXPENSE`, `PPH_FINAL_PAYABLE`, `PPH21_EXPENSE`, `PPH21_PAYABLE`, `PPH21_NET_PAYABLE`, `PPH23_PAYABLE`. Akun target wajib leaf (tanpa akun anak) — divalidasi di server action maupun query pengaturan, bukan hanya mengandalkan flag `is_postable`. |
+| `tax_assessments` | Penetapan pajak bulanan per `tax_type`/`period`; `POSTED` unik per `(company_id, tax_type, period, status)`; menyimpan snapshot `details` + `rule_version` + `journal_entry_id`; void membalik jurnal via `TAX_ASSESSMENT_VOID`. |
+| `tax_settlements` | Pelunasan ke negara; `client_request_id` UUID unique per `(company_id, client_request_id)` untuk idempotensi; jurnal `TAX_SETTLEMENT` Dr akun payable / Cr kas. |
+| `employee_tax_profiles` | Profil penerima PPh 21 (PTKP, NPWP, tipe penerima) per company. |
+| `payroll_runs` | Run payroll per `period`; `POSTED` unik per `(company_id, period, status)`; `client_request_id` opsional; void membalik jurnal via `PAYROLL_VOID`. |
+| `payroll_lines` | Baris per karyawan: snapshot `ptkp_status`, `pension_contribution`, `ter_category`, `calculation_method`, `rule_version`, `details`. Unique `(company_id, payroll_run_id, employee_id)`. |
+| `tax_withholdings` | Register pemotongan PPh 23 (dan jenis pemotongan lain): unique `(company_id, source_type, source_id)`. |
+
+Perubahan pada tabel existing: `products.tax_category` + `price_includes_vat`
+(dengan CHECK `STANDARD/LUXURY/EXEMPT/NON_TAXABLE`), `sales.output_vat_total`,
+kolom snapshot VAT pada `sale_items`, `business_partners.npwp`/`pph23_exempt`,
+kolom input VAT pada `purchase_receipts`, kolom PPh 23 pada `supplier_payments`
+dan `expenses` (+ `partner_id`).
+
+Enum `JournalSourceType` memperoleh `TAX_ASSESSMENT`, `TAX_ASSESSMENT_VOID`,
+`TAX_SETTLEMENT`, `PAYROLL`, `PAYROLL_VOID`.
+
+## Modul invoice komersial (Step 13.1 + 13.2)
+
+Tiga tabel baru ditambahkan oleh migrasi `20261206000000_add_sale_invoices`,
+ditambah kolom pelanggan opsional pada `sales`. Dokumen yang dihasilkan adalah
+**invoice komersial, bukan Faktur Pajak** — PDF memuat disclaimer eksplisit.
+
+| Tabel | Isi |
+| --- | --- |
+| `sale_invoices` | Identitas logis invoice: satu baris per `(company_id, sale_id)` (unique), `invoice_number` `INV-YYYYMM-####` unik per perusahaan dan stabil sepanjang versi. |
+| `invoice_document_versions` | Versi dokumen immutable per invoice. Unique `(invoice_id, version)` dan `(company_id, storage_path)`. Menyimpan `status_snapshot` (`COMPLETED`/`VOIDED` saat generasi), `snapshot_json` (hanya field yang tercetak di invoice — tanpa HPP/margin), `snapshot_sha256`, `pdf_sha256` (hash byte PDF aktual), `storage_path` objek privat, `generator_version`. Tidak pernah di-update/dihapus. |
+| `invoice_number_counters` | Counter nomor invoice per `(company_id, period)`; dialokasikan atomik via `upsert ... increment` di dalam transaksi pembuatan invoice. Nomor yang terpakai tidak pernah dipakai ulang. |
+
+### Siklus hidup versi
+
+- Unduhan pertama membuat invoice + versi 1; unduhan berikutnya mengembalikan
+  byte tersimpan yang sama (`reused`) tanpa baris baru.
+- Bila status sale berubah (mis. `VOIDED`), permintaan berikutnya membuat versi
+  baru dengan `status_snapshot` terbaru; versi lama tetap utuh dan dapat diambil
+  lewat `storage_path`-nya sendiri.
+- Setiap halaman PDF memuat **watermark diagonal** yang digambar langsung ke
+  byte dokumen (di belakang konten, opacity rendah): `LUNAS` untuk
+  `status_snapshot = COMPLETED`, `DIBATALKAN` untuk `VOIDED`. Label diambil
+  eksklusif dari `status_snapshot` versi tersebut — tidak pernah dari input
+  klien — sehingga versi historis pra-pembatalan tetap menampilkan `LUNAS`
+  dan versi pembatalan menampilkan `DIBATALKAN`. Generator versi
+  `invoice-pdf/1.2.0`.
+- **Akses versi historis**: `GET /sales/[id]/invoice?v=N` mengembalikan byte
+  persis versi N dari storage privat (termasuk versi yang telah digantikan),
+  tanpa pernah me-render ulang dari data sale/product terkini. UI detail
+  transaksi menampilkan daftar versi (tanggal terbit, status snapshot, prefiks
+  hash) dengan label "Riwayat" untuk versi non-terbaru dan penjelasan bahwa
+  statusnya mencerminkan saat penerbitan.
+- **Verifikasi dokumen**: halaman `/sales/[id]/invoice/verify?v=N`
+  memverifikasi byte PDF tersimpan terhadap `pdf_sha256` dan `snapshot_json`
+  kanonik terhadap `snapshot_sha256`. Hasil: `VALID` (keduanya cocok),
+  `MISMATCH` (salah satu hash berbeda — metadata tidak diubah), atau
+  `UNAVAILABLE` (objek storage tidak dapat diambil). Objek yang hilang hanya
+  dipulihkan lewat render deterministik yang hash-nya cocok; verifikasi tidak
+  pernah menimpa file atau mengubah hash tercatat. Setiap verifikasi eksplisit
+  dicatat sebagai audit `VERIFY` (hanya outcome + prefiks hash).
+- Byte PDF disimpan di bucket Supabase Storage **privat**
+  (`INVOICE_STORAGE_BUCKET`, default `invoice-documents`) pada path
+  `invoices/<company_id>/<invoice_number>/v<version>-<hash12>.pdf`, diunggah
+  dengan `x-upsert:false` (tidak pernah menimpa). Unduhan hanya lewat route
+  terautentikasi `/sales/[id]/invoice` — tidak ada URL publik.
+- Bila objek storage versi terkini hilang, sistem merender ulang dari
+  `snapshot_json` versi tersebut dan hanya menyajikan ulang byte bila
+  `snapshot_sha256` dan `pdf_sha256` hasil render cocok dengan yang tercatat
+  (renderer deterministik — tanggal dokumen PDF dipatok ke `issued_at`).
+  Ketidakcocokan hash menghasilkan error integritas; tidak ada versi baru
+  yang dibuat dan tidak ada objek yang ditimpa.
+
+### Penomoran
+
+`INV-YYYYMM-####` per perusahaan per bulan (periode mengikuti timezone
+perusahaan, Asia/Jakarta). Berbeda dengan `TRX-YYYYMMDD-NNNN` milik POS yang
+reset harian — nomor invoice tidak pernah memakai ulang sequence harian.
+
+### RBAC & isolasi tenant
+
+Permission baru `sales.invoice` diberikan ke ADMIN, OWNER, MANAGER, dan
+FINANCE; CASHIER memilikinya tetapi akses dibatasi ke sale buatannya sendiri
+kecuali memiliki `sales.viewAll`. Lookup selalu `company_id`-scoped; akses
+lintas tenant mengembalikan 404. Audit: `CREATE` (SaleInvoice), `GENERATE`
+(InvoiceDocumentVersion), `DOWNLOAD` (SaleInvoice, dengan flag `historical`/
+`restored`), `VERIFY` (InvoiceDocumentVersion — Step 13.2, enum ditambahkan
+oleh migrasi lokal `20261207000000_add_verify_audit_action` yang belum
+deploy).
+
+### Prasyarat produksi
+
+- Bucket Storage privat `invoice-documents` (buat manual; kode tidak membuat
+  infrastruktur storage).
+- Env server-only: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
+  opsional `INVOICE_STORAGE_BUCKET`. Tanpa env tersebut generate/download
+  gagal dengan error konfigurasi — tidak ada fallback ke storage publik
+  maupun kolom binary di PostgreSQL.
+
+## Registry anchor off-chain (Step 13.3A)
+
+Tabel `document_anchors` (migrasi lokal `20261208000000_add_document_anchors`,
+**belum deploy**) mencatat registrasi hash dokumen invoice ke **registry
+off-chain internal NIAGARA** — bukan blockchain, bukan anchor publik.
+
+| Kolom | Isi |
+| --- | --- |
+| `document_version_id` | Versi dokumen invoice yang didaftarkan (FK komposit `(company_id, document_version_id)` → `invoice_document_versions(company_id, id)`, `RESTRICT`). Unique `(company_id, document_version_id)` — satu record per versi. |
+| `status` | `PENDING` / `CONFIRMED` / `FAILED`. Alur saat ini hanya menulis `CONFIRMED`. |
+| `provider` / `chain_id` | `OFFCHAIN_REGISTRY` / `OFFCHAIN_REGISTRY` — eksplisit bahwa ini registry internal, bukan chain publik. Provider abstrak (`DocumentAnchorProvider`) menyiapkan provider chain nyata di masa depan. |
+| `payload_hash` | `pdf_sha256` versi dokumen **setelah verifikasi VALID** — bukan input klien. Tidak pernah diperbarui diam-diam. |
+| `anchor_tx_hash` | Selalu `NULL` untuk provider off-chain. |
+| `anchored_at` | Waktu registrasi. |
+
+- Pendaftaran (`registerDocumentAnchor`) mensyaratkan dokumen terverifikasi
+  `VALID` (hash PDF + snapshot cocok). `MISMATCH`/`UNAVAILABLE` ditolak.
+- Idempoten: retry identik mengembalikan record yang ada (`created=false`)
+  tanpa audit duplikat; record tidak konsisten (provider/hash berbeda)
+  ditolak 409; race insert diselesaikan unique constraint → pemenang dibaca
+  ulang.
+- UI: status registry tampil di daftar versi pada detail transaksi dan di
+  halaman verifikasi, dengan label "NIAGARA Off-chain Registry" — tidak
+  pernah disebut "blockchain verified" atau "publicly anchored".
+- **Keterbatasan penting**: registry berada di PostgreSQL yang sama dengan
+  data invoice — ia BUKAN bukti independen terhadap penyerang dengan akses
+  database istimewa. Ia melengkapi verifikasi hash, bukan menggantikannya.
+- Audit `ANCHOR` (enum ditambahkan di migrasi yang sama, belum deploy)
+  mencatat outcome + prefiks hash saja.
+
 ## Index dan constraint
 
 | Index | Tujuan |
@@ -463,6 +602,18 @@ mungkin berubah/nonaktif kemudian. Unik `(receipt_id, purchase_item_id)`.
 | `purchase_receipts_company_id_purchase_id_idx` | Riwayat penerimaan per pesanan. |
 | `purchase_receipt_items_receipt_id_purchase_item_id_key` (unique) | Satu baris item per penerimaan. |
 | `purchase_receipt_items_company_id_purchase_item_id_idx` | Riwayat per item pesanan. |
+| `sales_company_id_customer_id_idx` | Riwayat penjualan per pelanggan. |
+| `sale_invoices_company_id_sale_id_key` (unique) | Satu invoice logis per sale per tenant. |
+| `sale_invoices_company_id_invoice_number_key` (unique) | Nomor invoice unik per tenant. |
+| `sale_invoices_company_id_id_key` (unique) | Target FK komposit. |
+| `sale_invoices_company_id_created_at_idx` | Daftar invoice per periode. |
+| `invoice_document_versions_invoice_id_version_key` (unique) | Satu versi per nomor versi; mencegah penimpaan. |
+| `invoice_document_versions_company_id_storage_path_key` (unique) | Satu objek storage per path per tenant. |
+| `invoice_document_versions_company_id_created_at_idx` | Riwayat versi per periode. |
+| `invoice_number_counters_company_id_period_key` (unique) | Satu counter per perusahaan per bulan. |
+| `invoice_document_versions_company_id_id_key` (unique) | Target FK komposit registry anchor (Step 13.3A). |
+| `document_anchors_company_id_document_version_id_key` (unique) | Satu record registry per versi dokumen per tenant. |
+| `document_anchors_company_id_created_at_idx` | Riwayat registrasi per periode. |
 
 Semua foreign key memakai `ON DELETE RESTRICT` (kecuali
 `products.category_id` → `SET NULL`), sehingga riwayat transaksi tidak dapat
@@ -544,3 +695,86 @@ terhapus secara tidak sengaja.
 - Pergerakan stok awal, penjualan, void, dan penyesuaian.
 
 Seed dapat dijalankan ulang dan hanya mengganti data perusahaan demo.
+
+
+## Feature 20.1 — Branch foundation (pending migration)
+
+Organizational hierarchy: **Company → Branch → Warehouse**.
+
+- `branches`: operational location per company. Unique `(company_id, code)`
+  and composite `(company_id, id)` for tenant-safe relations. Status
+  `ACTIVE`/`INACTIVE`, optional address, timezone (inherits company default).
+- `user_branch_accesses`: composite PK `(company_id, user_id, branch_id)`;
+  composite FKs to `users(company_id,id)` and `branches(company_id,id)`
+  guarantee same-company membership. OWNER is authorized implicitly and
+  needs no rows; every other role requires explicit membership.
+- `companies.default_branch_id` → `branches(company_id,id)` via composite
+  FK `(id, default_branch_id)`; authoritative default-branch pointer.
+- `users.default_branch_id` → same-company branch (composite FK).
+- `warehouses.branch_id` NOT NULL → `branches(company_id,id)`; every
+  warehouse belongs to exactly one branch.
+
+Backfill (migration `20261210000000_add_branches`): creates `PUSAT` /
+`Kantor Pusat` per company (conflicting metadata fails loudly), sets
+company/user default pointers, grants non-OWNER users PUSAT membership,
+assigns all warehouses to PUSAT, then enforces `branch_id NOT NULL`.
+
+Deferred: branch selector, runtime `allowedBranches()` authorization,
+branch-scoped transactions/reports (Features 20.2+). Company-level opening
+balances and manual journals remain unallocated to branches.
+
+
+## Feature 20.2 — Branch authorization (application layer)
+
+- `allowedBranches(user)`: OWNER -> all same-company branches; other roles
+  -> explicit `user_branch_accesses` rows only. Zero memberships = no access.
+- `requireCurrentBranch(user)`: OWNER -> `companies.default_branch_id`;
+  others -> `users.default_branch_id`, which must be a member branch.
+  Fails closed on missing/foreign/inactive-for-write branches.
+- Inactive branches: readable for history, rejected for new writes
+  (`forWrite` / `canWriteBranch`).
+- Membership actions (`users.manage`, effectively OWNER-only): assign
+  (idempotent), remove (blocked while it is the user's default; non-OWNER
+  must keep >=1 membership), set default (non-OWNER requires membership).
+- Role changes sync membership atomically: ->OWNER keeps rows as history;
+  OWNER->non-OWNER guarantees >=1 membership (company default assigned when
+  none) and a valid member default branch.
+- Current branch is resolved from validated DB defaults; no session claims
+  are trusted. Branch switching UI deferred to Feature 20.9; existing
+  module queries are NOT yet branch-scoped.
+
+## Feature 20.3 — Branch-aware warehouse & stock layer
+
+- `Warehouse.branchId` is authoritative for every stock read/write. All
+  warehouse lookups remain company-scoped first, then branch-validated.
+- New helpers in `src/lib/branch-access.ts`:
+  - `getAllowedWarehouseIds(user)` — warehouses inside allowed branches.
+  - `warehouseBranchWhere(user)` / `warehouseIdScopeWhere(user)` — Prisma
+    where-fragments for branch-scoped queries.
+  - `assertWarehouseBranchAccess(tx, user, warehouseId, {forWrite})` —
+    in-transaction warehouse -> branch resolution + membership + ACTIVE
+    check (TOCTOU-safe, uses the mutation's tx client).
+- `applyStockDelta` accepts `actor?: CurrentUser`; when present it calls
+  `assertWarehouseBranchAccess(..., {forWrite: true})` inside the same
+  transaction. All stock-mutation paths pass the actor: POS sale checkout,
+  sale void/restock, purchase receiving, manual inventory adjustments,
+  stock-opname posting.
+- Stock transfers validate BOTH source and destination branches via
+  `assertTransferableWarehouses` (now takes the `CurrentUser`).
+- Stock-opname session creation and product-create opening stock also
+  assert branch write access.
+- Read scoping: warehouse list/stats/detail/options/default/per-product
+  stocks, POS warehouses + catalog (out-of-scope warehouse => empty
+  catalog, non-disclosing), stock movements, stock card (running balances
+  computed over the authorized series before pagination), transfer
+  list/stats/detail/product-options (visible when EITHER endpoint branch
+  is allowed), opname sessions/detail/options.
+- Legacy `stock_movements.warehouse_id IS NULL` rows carry no branch and
+  remain visible to authorized users (unattributed company history);
+  operational writes always resolve a concrete warehouse branch.
+- `products.stock_quantity` and the product catalog remain company-level
+  (products are not branch-owned); per-branch quantities are exposed via
+  warehouse-scoped stock queries. Dashboard aggregates are company-level
+  and unchanged — branch-aware sales metrics belong to a later phase.
+- No branch selector UI; current branch still resolves from validated DB
+  defaults (Feature 20.9 will add switching).

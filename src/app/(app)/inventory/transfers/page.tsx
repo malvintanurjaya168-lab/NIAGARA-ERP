@@ -21,10 +21,10 @@ export default async function TransfersPage() {
   const canManage = can(user.role, "transfers.manage");
 
   const [stats, list, warehouses, products] = await Promise.all([
-    getTransferStats(user.companyId),
-    getTransferList({ companyId: user.companyId, pageSize: 100 }),
-    getWarehouseOptions(user.companyId),
-    canManage ? getTransferProductOptions(user.companyId) : Promise.resolve([]),
+    getTransferStats(user.companyId, user),
+    getTransferList({ companyId: user.companyId, user, pageSize: 100 }),
+    getWarehouseOptions(user.companyId, user),
+    canManage ? getTransferProductOptions(user.companyId, user) : Promise.resolve([]),
   ]);
 
   return (

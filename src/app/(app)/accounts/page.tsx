@@ -3,12 +3,17 @@ import { BookOpenText, CircleCheck, CircleX, Layers } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { MetricCard } from "@/components/shared/metric-card";
 import { AccountExplorer } from "@/components/accounts/account-explorer";
+import { AccountMappingPanel } from "@/components/accounts/account-mapping-panel";
 import { requirePagePermission } from "@/lib/auth-guards";
 import { can } from "@/lib/roles";
 import {
   getAccountHierarchy,
   getCoaTemplatePreview,
 } from "@/lib/queries/accounts";
+import {
+  getAccountMappingRows,
+  getPostableAccountOptions,
+} from "@/lib/queries/journals";
 import { flattenAccountTree } from "@/lib/accounts-tree";
 
 export const metadata: Metadata = { title: "Bagan Akun" };
@@ -19,11 +24,13 @@ export default async function AccountsPage() {
   const user = await requirePagePermission("accounts.view");
   const canManage = can(user.role, "accounts.manage");
 
-  const [tree, preview] = await Promise.all([
+  const [tree, preview, mappings, postableAccounts] = await Promise.all([
     getAccountHierarchy(user.companyId),
     canManage
       ? getCoaTemplatePreview(user.companyId)
       : Promise.resolve([]),
+    getAccountMappingRows(user.companyId),
+    getPostableAccountOptions(user.companyId),
   ]);
 
   const all = flattenAccountTree(tree);
@@ -69,6 +76,14 @@ export default async function AccountsPage() {
       </div>
 
       <AccountExplorer tree={tree} preview={preview} canManage={canManage} />
+
+      <div className="mt-8">
+        <AccountMappingPanel
+          mappings={mappings}
+          accounts={postableAccounts}
+          canManage={canManage}
+        />
+      </div>
     </div>
   );
 }

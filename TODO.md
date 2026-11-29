@@ -44,6 +44,43 @@ Last updated: 26 November 2026
   per-company `Gudang Utama` default warehouse (schema only — migration not
   applied to the database).
 
+- [x] Fixed Asset & Depreciation Management (Feature 19): `FixedAsset` +
+  `FixedAssetDepreciation` models, `FixedAssetStatus`/`DepreciationMethod`
+  enums, five new journal purposes (Aset Tetap, Akumulasi Penyusutan, Beban
+  Penyusutan, Laba/Rugi Pelepasan), `fixedassets.view`/`fixedassets.manage`
+  permissions, straight-line monthly depreciation engine (final period
+  absorbs rounding drift), acquisition/depreciation/disposal journals,
+  `/fixed-assets` UI with explorer + dialogs, additive migration
+  `20261209000000_add_fixed_assets` (not applied to any database).
+
+- [x] Feature 20.1 — Branch schema foundation: `Branch` +
+  `UserBranchAccess` models, `BranchStatus` enum,
+  `Company.defaultBranchId`/`User.defaultBranchId`/`Warehouse.branchId`,
+  PUSAT default-branch backfill, non-OWNER membership backfill, additive
+  guarded migration `20261210000000_add_branches` (not applied). Journal
+  source labels for fixed assets added. Branch selector and runtime
+  branch authorization deferred to Feature 20.2.
+
+- [x] Feature 20.2 — Branch authorization foundation:
+  `src/lib/branch-access.ts` (`allowedBranches`, `getAllowedBranchIds`,
+  `requireBranchAccess`, `canReadBranch`/`canWriteBranch`,
+  `requireCurrentBranch`, `getBranchScope`), OWNER-implicit /
+  non-OWNER-membership rules, inactive-branch read/write policy,
+  `src/lib/actions/branches.ts` membership management (assign/remove/
+  set-default, OWNER-gated, audited), role-change membership
+  synchronization in `updateUserAction`, pre-update role snapshot fix.
+  Branch switching UI deferred to Feature 20.9.
+
+- [x] Feature 20.3 — Branch-aware warehouse & stock layer:
+  `assertWarehouseBranchAccess` (in-tx warehouse->branch validation),
+  `applyStockDelta` actor enforcement covering POS checkout/void,
+  purchase receiving, adjustments and opname posting; two-branch transfer
+  validation; opname-session and opening-stock write guards; branch-scoped
+  reads for warehouses, POS catalog, stock movements, stock card,
+  transfers and opname queries; legacy NULL-warehouse movement policy
+  documented. Product catalog and dashboard aggregates remain
+  company-level.
+
 ## Remaining Phase 1 work
 
 ### Live application verification
@@ -119,6 +156,69 @@ Last updated: 26 November 2026
   applied & verified.
 - [ ] Apply migration `20261127000000_add_purchase_management` to
   Supabase (requires explicit approval).
+- [x] Inventory costing methods (Step 5B): `CostingMethod` on companies +
+  `activated_at`, FIFO/LAST_COST/WEIGHTED_AVERAGE engine in
+  `applyStockDelta`, `/settings` costing config, migration
+  `20261128000000_add_inventory_costing` applied & verified
+  (LAST_COST remains active).
+- [x] Automatic journal entries (Step 5B cont.): sale/void/receipt →
+  balanced journal drafts via `account_mappings`, migration
+  `20261129000000_add_automatic_journal` applied & verified; 6 approved
+  mappings live.
+- [x] Audit trail (Step 6): `audit_logs` append-only table +
+  `AuditAction` enum + immutability triggers, `writeAuditLog` wired into
+  all business actions, `/audit-logs` UI + `audit.view` RBAC, migration
+  `20261130000000_add_audit_trail` applied & verified.
+- [x] Stock card & stock opname (Step 7): `/inventory/stock-card` ledger
+  view with opening/running balances; `/inventory/stock-opname`
+  DRAFT→COUNTING→REVIEW→POSTED workflow with per-warehouse advisory-lock
+  movement freeze + partial unique index, absolute-quantity posting via
+  `setQuantity`, full audit coverage. Migration
+  `20261201000000_add_stock_opname` deployed & verified live.
+- [x] Expenses & supplier payments (Step 8): `/expenses` DRAFT→POSTED→
+  VOIDED/CANCELLED lifecycle with automatic Dr expense / Cr cash-bank
+  journals and exact reversals; `/supplier-payments` multi-receipt
+  allocation against outstanding AP derived from PURCHASE_RECEIPT
+  journals, per-receipt advisory locks, partial payments, void reversal.
+  Migration `20261202000000_add_expenses_supplier_payments` created,
+  **not yet applied**. 319 Vitest + tsc/lint/build green.
+- [x] Commercial invoice PDF foundation (Step 13.1): `sale_invoices` +
+  immutable `invoice_document_versions` + monthly `invoice_number_counters`
+  (`INV-YYYYMM-####`), pdf-lib A4 renderer with customer/VAT snapshots and
+  "bukan Faktur Pajak" disclaimer, private Supabase Storage adapter
+  (`x-upsert:false`, content-addressed paths), authenticated
+  `/sales/[id]/invoice` download, `sales.invoice` RBAC, POS optional
+  customer selection with checkout snapshots. Migration
+  `20261206000000_add_sale_invoices` created, **not yet applied**; requires
+  private bucket `invoice-documents` + `SUPABASE_URL`/
+  `SUPABASE_SERVICE_ROLE_KEY` env before production use. Migration
+  `20261206000000_add_sale_invoices` **deployed & verified live** (Step
+  13.1D). 480+ Vitest + tsc/lint green.
+- [x] Invoice watermark, historical versions & verification (Step 13.2):
+  diagonal LUNAS/DIBATALKAN watermark embedded per page from
+  `status_snapshot` (generator `invoice-pdf/1.2.0`), historical version
+  download via `/sales/[id]/invoice?v=N`, authenticated verification page
+  `/sales/[id]/invoice/verify` (VALID/MISMATCH/UNAVAILABLE vs
+  `pdf_sha256`/`snapshot_sha256`, hash-verified restore only), `VERIFY`
+  audit action via local migration `20261207000000_add_verify_audit_action`
+  (**created, not deployed**). 59 targeted Vitest + tsc/lint green.
+- [ ] Apply migration `20261202000000_add_expenses_supplier_payments` to
+  Supabase (requires explicit approval).
+- [x] Off-chain invoice hash registry (Step 13.3A): `document_anchors`
+  table + `DocumentAnchorProvider` abstraction, `OFFCHAIN_REGISTRY`
+  provider recording verified `pdf_sha256` as `payload_hash` (status
+  `CONFIRMED`, `anchor_tx_hash` NULL — explicitly not a blockchain),
+  idempotent `registerDocumentAnchor` (verify-VALID gate, unique
+  `(company_id, document_version_id)`, P2002 race recovery, conflict
+  refusal), registry status UI on sale detail + verify page, `ANCHOR`
+  audit action. Local migrations `20261207000000_add_verify_audit_action`
+  + `20261208000000_add_document_anchors` created, **not deployed**.
+  12 registry + 68 targeted Vitest, tsc/lint/validate green.
+- [ ] Apply local migration `20261207000000_add_verify_audit_action` and
+  `20261208000000_add_document_anchors` to Supabase before deploying
+  Steps 13.2/13.3A (requires explicit approval, in order).
+- [ ] Create the private `invoice-documents` storage bucket and set
+  `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` (requires explicit approval).
 - [ ] Warehouse-scoped stock views/reports.
 
 ## Explicitly out of scope

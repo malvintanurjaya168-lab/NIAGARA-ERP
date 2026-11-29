@@ -1,4 +1,9 @@
 import { prisma } from "@/lib/prisma";
+import {
+  getAllowedWarehouseIds,
+  warehouseBranchWhere,
+} from "@/lib/branch-access";
+import type { CurrentUser } from "@/lib/auth-guards";
 
 export interface PosUnit {
   id: string;
@@ -28,9 +33,16 @@ export interface PosWarehouse {
   isDefault: boolean;
 }
 
-export async function getPosWarehouses(companyId: string): Promise<PosWarehouse[]> {
+export async function getPosWarehouses(
+  companyId: string,
+  user: CurrentUser,
+): Promise<PosWarehouse[]> {
   return prisma.warehouse.findMany({
-    where: { companyId, isActive: true },
+    where: {
+      companyId,
+      isActive: true,
+      ...(await warehouseBranchWhere(user)),
+    },
     orderBy: [{ isDefault: "desc" }, { code: "asc" }],
     select: { id: true, code: true, name: true, isDefault: true },
   });
@@ -39,7 +51,11 @@ export async function getPosWarehouses(companyId: string): Promise<PosWarehouse[
 export async function getPosCatalog(
   companyId: string,
   warehouseId: string,
+  user: CurrentUser,
 ): Promise<PosProduct[]> {
+  // Non-disclosing: an out-of-scope warehouse yields an empty catalog.
+  const allowedWarehouseIds = await getAllowedWarehouseIds(user);
+  if (!allowedWarehouseIds.includes(warehouseId)) return [];
   const products = await prisma.product.findMany({
     where: { companyId, isActive: true },
     orderBy: { name: "asc" },
@@ -96,4 +112,23 @@ export async function getPosCatalog(
     stockQuantity: stockByProduct.get(product.id) ?? 0,
     category: product.category,
   }));
+}
+
+export interface PosCustomer {
+  id: string;
+  name: string;
+  code: string | null;
+}
+
+/** Active partners that may receive a sale (CUSTOMER or BOTH). */
+export async function getPosCustomers(companyId: string): Promise<PosCustomer[]> {
+  return prisma.businessPartner.findMany({
+    where: {
+      companyId,
+      isActive: true,
+      partnerType: { in: ["CUSTOMER", "BOTH"] },
+    },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, code: true },
+  });
 }

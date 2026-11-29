@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { NotificationsPopover } from "@/components/layout/notifications-popover";
+import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { SearchDialog } from "@/components/layout/search-dialog";
 import { PATH_LABELS } from "@/components/layout/nav-config";
 import type {
@@ -107,6 +108,8 @@ export function Topbar({
 
       <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
         <SearchDialog role={user.role} />
+
+        <ThemeToggle />
 
         <NotificationsPopover
           alerts={alerts}

@@ -3,25 +3,35 @@ import { Prisma } from "@/generated/prisma/client";
 import { checkoutAction, voidSaleAction } from "@/lib/actions/sales";
 import { requireActionUser } from "@/lib/auth-guards";
 import {
+  accountRows,
+  companyTaxProfileRows,
   costBalanceRows,
   costConsumptionRows,
   costLayerRows,
   fakeInventoryPrisma,
+  journalEntryLineRows,
+  journalEntryRows,
+  JOURNAL_TEST_ACCOUNTS,
+  makeAccount,
   makeProduct,
   makeProductStock,
   makeProductUnit,
   makeWarehouse,
   productRows,
   productStockRows,
+  makeJournalSeed,
   resetInventoryRows,
   saleRows,
   stockMovementRows,
+  taxAccountMappingRows,
+  taxRuleRowsFake,
   warehouseRows,
 } from "@/test-utils/fake-inventory";
 import type {
   FakeCostBalanceRow,
   FakeCostLayerRow,
 } from "@/test-utils/fake-inventory";
+import { makePartner, partnerRows } from "@/test-utils/fake-partners";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
@@ -70,7 +80,13 @@ function checkoutFd(overrides: Record<string, string> = {}): FormData {
 }
 
 function seed() {
+  const journal = makeJournalSeed("co-a");
   resetInventoryRows({
+    userBranchAccesses: [
+      { companyId: "co-a", userId: "11111111-1111-4111-8111-111111111111", branchId: "branch-pusat" },
+    ],
+    accounts: journal.accounts,
+    accountMappings: journal.accountMappings,
     warehouses: [
       makeWarehouse({ id: WH, companyId: "co-a", code: "D", isDefault: true }),
       makeWarehouse({ id: WH2, companyId: "co-a", code: "W2" }),
@@ -591,5 +607,195 @@ describe("voidSaleAction costing", () => {
     );
     expect(returnLayer?.quantityRemaining.toString()).toBe("2");
     expect(returnLayer?.unitCost.toString()).toBe("1500");
+  });
+});
+
+describe("checkoutAction PPN output VAT", () => {
+  const OUT_VAT = "88888888-0000-4000-8000-0000000000a1";
+
+  function seedPkpVat() {
+    accountRows.push(
+      makeAccount({
+        id: OUT_VAT,
+        companyId: "co-a",
+        name: "PPN Keluaran",
+        type: "LIABILITY",
+      }),
+    );
+    taxAccountMappingRows.push({
+      id: "map-out-vat",
+      companyId: "co-a",
+      purpose: "OUTPUT_VAT",
+      accountId: OUT_VAT,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    companyTaxProfileRows.push({
+      id: "ctp-1",
+      companyId: "co-a",
+      pkpStatus: true,
+      pkpEffectiveDate: null,
+      isActive: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    taxRuleRowsFake.push({
+      id: "rule-ppn-standard",
+      ruleKey: "PPN_OUTPUT",
+      version: "PMK-131-2024",
+      taxType: "PPN",
+      objectKey: "STANDARD",
+      rate: new Prisma.Decimal("0.12"),
+      dppMethod: "DPP_NILAI_LAIN",
+      dppFactor: new Prisma.Decimal("0.9166666666666667"),
+      formula: null,
+      effectiveFrom: new Date("2025-01-01"),
+      effectiveTo: null,
+      legalBasis: "test",
+      articleRef: null,
+      sourceUrl: null,
+      isActive: true,
+      createdAt: new Date(),
+    });
+  }
+
+  it("posts output VAT: Dr cash gross / Cr revenue net / Cr OUTPUT_VAT", async () => {
+    seedPkpVat();
+    const result = await checkoutAction(checkoutFd());
+    expect(result.ok).toBe(true);
+
+    const sale = saleRows[0];
+    // 2 x 1500 = 3000 net; DPP Nilai Lain -> DPP 2750 x 12% = 330 VAT.
+    expect(sale.outputVatTotal?.toString()).toBe("330");
+    expect(sale.totalAmount.toString()).toBe("3330");
+
+    const journal = journalEntryRows.find((j) => j.sourceType === "SALE");
+    expect(journal).toBeDefined();
+    const lines = journalEntryLineRows.filter(
+      (l) => l.journalEntryId === journal!.id,
+    );
+    const byAccount = new Map(lines.map((l) => [l.accountId, l]));
+
+    expect(byAccount.get(JOURNAL_TEST_ACCOUNTS.CASH)!.debit.toString()).toBe("3330");
+    expect(byAccount.get(JOURNAL_TEST_ACCOUNTS.REVENUE)!.credit.toString()).toBe("3000");
+    expect(byAccount.get(OUT_VAT)!.credit.toString()).toBe("330");
+    expect(byAccount.get(OUT_VAT)!.debit.toString()).toBe("0");
+
+    const totalDebit = lines.reduce((s, l) => s.add(l.debit), new Prisma.Decimal(0));
+    const totalCredit = lines.reduce((s, l) => s.add(l.credit), new Prisma.Decimal(0));
+    expect(totalDebit.toString()).toBe(totalCredit.toString());
+  });
+
+  it("posts no output VAT line for EXEMPT products under PKP", async () => {
+    seedPkpVat();
+    productRows[0].taxCategory = "EXEMPT";
+    const result = await checkoutAction(checkoutFd());
+    expect(result.ok).toBe(true);
+
+    const sale = saleRows[0];
+    expect(sale.outputVatTotal?.toString()).toBe("0");
+    expect(sale.totalAmount.toString()).toBe("3000");
+
+    const journal = journalEntryRows.find((j) => j.sourceType === "SALE");
+    const lines = journalEntryLineRows.filter(
+      (l) => l.journalEntryId === journal!.id,
+    );
+    expect(lines.find((l) => l.accountId === OUT_VAT)).toBeUndefined();
+  });
+});
+
+describe("checkoutAction customer", () => {
+  const CUSTOMER = "88888888-0000-4000-8000-0000000000c1";
+  const SUPPLIER_ONLY = "88888888-0000-4000-8000-0000000000c2";
+  const CUSTOMER_B = "88888888-0000-4000-8000-0000000000c3";
+
+  function seedPartners() {
+    partnerRows.push(
+      makePartner({
+        id: CUSTOMER,
+        companyId: "co-a",
+        name: "Toko Maju",
+        partnerType: "CUSTOMER",
+        address: "Jl. Mawar 5",
+        npwp: "02.222.333.4-555.000",
+      }),
+      makePartner({
+        id: SUPPLIER_ONLY,
+        companyId: "co-a",
+        name: "Pemasok Saja",
+        partnerType: "SUPPLIER",
+      }),
+      makePartner({
+        id: CUSTOMER_B,
+        companyId: "co-b",
+        name: "Pelanggan Co-B",
+        partnerType: "CUSTOMER",
+      }),
+    );
+  }
+
+  it("snapshots customer fields onto the sale", async () => {
+    seedPartners();
+    const result = await checkoutAction(
+      checkoutFd({ customerId: CUSTOMER }),
+    );
+    expect(result.ok).toBe(true);
+    const sale = saleRows[0];
+    expect(sale.customerId).toBe(CUSTOMER);
+    expect(sale.customerNameSnapshot).toBe("Toko Maju");
+    expect(sale.customerAddressSnapshot).toBe("Jl. Mawar 5");
+    expect(sale.customerNpwpSnapshot).toBe("02.222.333.4-555.000");
+  });
+
+  it("keeps walk-in sale when no customer is selected", async () => {
+    seedPartners();
+    const result = await checkoutAction(checkoutFd());
+    expect(result.ok).toBe(true);
+    expect(saleRows[0].customerId ?? null).toBeNull();
+    expect(saleRows[0].customerNameSnapshot ?? null).toBeNull();
+  });
+
+  it("rejects a supplier-only partner", async () => {
+    seedPartners();
+    const result = await checkoutAction(
+      checkoutFd({ customerId: SUPPLIER_ONLY }),
+    );
+    expect(result.ok).toBe(false);
+    expect(saleRows).toHaveLength(0);
+  });
+
+  it("rejects a customer from another company", async () => {
+    seedPartners();
+    const result = await checkoutAction(
+      checkoutFd({ customerId: CUSTOMER_B }),
+    );
+    expect(result.ok).toBe(false);
+    expect(saleRows).toHaveLength(0);
+  });
+
+  it("rejects an inactive customer", async () => {
+    seedPartners();
+    const inactive = partnerRows.find((r) => r.id === CUSTOMER)!;
+    inactive.isActive = false;
+    const result = await checkoutAction(
+      checkoutFd({ customerId: CUSTOMER }),
+    );
+    expect(result.ok).toBe(false);
+    expect(saleRows).toHaveLength(0);
+  });
+
+  it("keeps the sale snapshot unchanged when the partner is edited later", async () => {
+    seedPartners();
+    const result = await checkoutAction(
+      checkoutFd({ customerId: CUSTOMER }),
+    );
+    expect(result.ok).toBe(true);
+    // Partner renamed after checkout — historical sale fields must not move.
+    const partner = partnerRows.find((r) => r.id === CUSTOMER)!;
+    partner.name = "Toko Maju Jaya BARU";
+    partner.npwp = "99.999.999.9-000.000";
+    const sale = saleRows[0];
+    expect(sale.customerNameSnapshot).toBe("Toko Maju");
+    expect(sale.customerNpwpSnapshot).toBe("02.222.333.4-555.000");
   });
 });

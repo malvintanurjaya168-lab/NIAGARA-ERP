@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { ActionError, type ActionResult } from "@/lib/errors";
 
 const initSchema = z.object({
@@ -154,6 +155,15 @@ export async function initializeCostingAction(
           seeded += 1;
         }
       }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "CostingConfig",
+        entityId: user.companyId,
+        description: `Metode costing diaktifkan: ${method}.`,
+        before: { costingMethod: "LAST_COST", costingActivatedAt: null },
+        after: { costingMethod: method, costingActivatedAt: new Date().toISOString(), seeded },
+      });
 
       return { method, seeded };
     });

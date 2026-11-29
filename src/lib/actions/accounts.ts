@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import type { AccountType } from "@/generated/prisma/enums";
 import { planCoaTemplate } from "@/lib/accounts-template";
@@ -174,17 +175,35 @@ export async function createAccountAction(
       await assertValidParent(user.companyId, data.parentId, data.type);
     }
 
-    const account = await prisma.account.create({
-      data: {
-        companyId: user.companyId,
-        code: data.code,
-        name: data.name,
-        type: data.type,
-        parentId: data.parentId ?? null,
-        isPostable: data.isPostable,
-        isActive: true,
-      },
-      select: { id: true, code: true, name: true },
+    const account = await prisma.$transaction(async (tx) => {
+      const created = await tx.account.create({
+        data: {
+          companyId: user.companyId,
+          code: data.code,
+          name: data.name,
+          type: data.type,
+          parentId: data.parentId ?? null,
+          isPostable: data.isPostable,
+          isActive: true,
+        },
+        select: { id: true, code: true, name: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "Account",
+        entityId: created.id,
+        description: `Akun "${created.code} - ${created.name}" ditambahkan.`,
+        after: {
+          code: data.code,
+          name: data.name,
+          type: data.type,
+          parentId: data.parentId ?? null,
+          isPostable: data.isPostable,
+        },
+      });
+
+      return created;
     });
 
     revalidateAccounts(account.id);
@@ -272,15 +291,38 @@ export async function updateAccountAction(
       }
     }
 
-    await prisma.account.update({
-      where: { id: existing.id },
-      data: {
-        code: data.code,
-        name: data.name,
-        type: data.type,
-        parentId: data.parentId ?? null,
-        isPostable: data.isPostable,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.account.update({
+        where: { id: existing.id },
+        data: {
+          code: data.code,
+          name: data.name,
+          type: data.type,
+          parentId: data.parentId ?? null,
+          isPostable: data.isPostable,
+        },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Account",
+        entityId: existing.id,
+        description: `Akun "${data.code} - ${data.name}" diperbarui.`,
+        before: {
+          code: existing.code,
+          name: existing.name,
+          type: existing.type,
+          parentId: existing.parentId,
+          isPostable: existing.isPostable,
+        },
+        after: {
+          code: data.code,
+          name: data.name,
+          type: data.type,
+          parentId: data.parentId ?? null,
+          isPostable: data.isPostable,
+        },
+      });
     });
 
     revalidateAccounts(existing.id);
@@ -330,9 +372,22 @@ async function setAccountActive(
     };
   }
 
-  await prisma.account.update({
-    where: { id: account.id },
-    data: { isActive },
+  await prisma.$transaction(async (tx) => {
+    await tx.account.update({
+      where: { id: account.id },
+      data: { isActive },
+    });
+
+    await writeAuditLog(tx, user.companyId, auditActor(user), {
+      action: isActive ? "ACTIVATE" : "DEACTIVATE",
+      entityType: "Account",
+      entityId: account.id,
+      description: isActive
+        ? `Akun "${account.code} - ${account.name}" diaktifkan.`
+        : `Akun "${account.code} - ${account.name}" dinonaktifkan.`,
+      before: { isActive: account.isActive },
+      after: { isActive },
+    });
   });
 
   revalidateAccounts(account.id);
@@ -429,6 +484,14 @@ export async function applyCoaTemplateAction(): Promise<ActionResult> {
         idByCode.set(item.code, createdAccount.id);
         created += 1;
       }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "Account",
+        entityId: null,
+        description: "Template COA MSME diterapkan.",
+        after: { created, exists, skipped },
+      });
 
       return { created, exists, skipped };
     });

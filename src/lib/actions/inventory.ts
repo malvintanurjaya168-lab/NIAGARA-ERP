@@ -7,7 +7,13 @@ import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { formatQuantity } from "@/lib/format";
-import { applyStockDelta } from "@/lib/stock";
+import {
+  applyStockDelta,
+  assertWarehousesNotCounting,
+  lockWarehouseKeys,
+} from "@/lib/stock";
+import { auditActor, writeAuditLog } from "@/lib/audit";
+import { assertWarehouseBranchAccess } from "@/lib/branch-access";
 import {
   consumeCostOutbound,
   getCostingMethod,
@@ -156,6 +162,13 @@ const productSchema = z.object({
   sellingPrice: money,
   minimumStock: quantity,
   stockQuantity: quantity,
+  taxCategory: z
+    .enum(["STANDARD", "LUXURY", "EXEMPT", "NON_TAXABLE"])
+    .default("STANDARD"),
+  priceIncludesVat: z.preprocess(
+    (value) => value === "on" || value === "true" || value === true,
+    z.boolean(),
+  ),
   isActive: z.preprocess(
     (value) => value === "on" || value === "true" || value === true,
     z.boolean(),
@@ -323,6 +336,8 @@ export async function createProductAction(
       sellingPrice: formData.get("sellingPrice"),
       minimumStock: formData.get("minimumStock"),
       stockQuantity: formData.get("stockQuantity"),
+      taxCategory: formData.get("taxCategory") || "STANDARD",
+      priceIncludesVat: formData.get("priceIncludesVat"),
       isActive: formData.get("isActive"),
       unitsJson: formData.get("unitsJson"),
     });
@@ -367,6 +382,12 @@ export async function createProductAction(
           "CONFLICT",
         );
       }
+      await assertWarehouseBranchAccess(tx, user, warehouse.id, {
+        forWrite: true,
+      });
+
+      await lockWarehouseKeys(tx, user.companyId, [warehouse.id]);
+      await assertWarehousesNotCounting(tx, user.companyId, [warehouse.id]);
 
       const created = await tx.product.create({
         data: {
@@ -380,6 +401,8 @@ export async function createProductAction(
           stockQuantity: new Prisma.Decimal(data.stockQuantity),
           minimumStock: new Prisma.Decimal(data.minimumStock),
           isActive: data.isActive,
+          taxCategory: data.taxCategory,
+          priceIncludesVat: data.priceIncludesVat,
         },
         select: { id: true, name: true },
       });
@@ -422,6 +445,30 @@ export async function createProductAction(
 
       await syncProductUnits(tx, user.companyId, created.id, unitCheck.rows);
 
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "Product",
+        entityId: created.id,
+        description: `Produk "${created.name}" (${data.sku}) ditambahkan.`,
+        after: {
+          sku: data.sku,
+          name: data.name,
+          categoryId: data.categoryId ?? null,
+          unit: data.unit,
+          purchasePrice: data.purchasePrice,
+          sellingPrice: data.sellingPrice,
+          minimumStock: data.minimumStock,
+          stockQuantity: data.stockQuantity,
+          isActive: data.isActive,
+          units: unitCheck.rows.map((row) => ({
+            unit: row.unit,
+            conversionFactor: row.conversionFactor,
+            sellingPriceOverride: row.sellingPriceOverride ?? null,
+            isActive: row.isActive,
+          })),
+        },
+      });
+
       return created;
     });
 
@@ -451,6 +498,8 @@ export async function updateProductAction(
       purchasePrice: formData.get("purchasePrice"),
       sellingPrice: formData.get("sellingPrice"),
       minimumStock: formData.get("minimumStock"),
+      taxCategory: formData.get("taxCategory") || "STANDARD",
+      priceIncludesVat: formData.get("priceIncludesVat"),
       isActive: formData.get("isActive"),
       unitsJson: formData.get("unitsJson"),
     });
@@ -475,8 +524,24 @@ export async function updateProductAction(
       select: {
         id: true,
         name: true,
+        sku: true,
+        categoryId: true,
         unit: true,
+        purchasePrice: true,
+        sellingPrice: true,
+        minimumStock: true,
+        isActive: true,
+        taxCategory: true,
+        priceIncludesVat: true,
         stockQuantity: true,
+        productUnits: {
+          select: {
+            unit: true,
+            conversionFactor: true,
+            sellingPriceOverride: true,
+            isActive: true,
+          },
+        },
         _count: { select: { saleItems: true, stockMovements: true } },
       },
     });
@@ -535,9 +600,49 @@ export async function updateProductAction(
           sellingPrice: new Prisma.Decimal(data.sellingPrice),
           minimumStock: new Prisma.Decimal(data.minimumStock),
           isActive: data.isActive,
+          taxCategory: data.taxCategory,
+          priceIncludesVat: data.priceIncludesVat,
         },
       });
       await syncProductUnits(tx, user.companyId, data.productId, unitCheck.rows);
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Product",
+        entityId: data.productId,
+        description: `Produk "${data.name}" (${data.sku}) diperbarui.`,
+        before: {
+          sku: existing.sku,
+          name: existing.name,
+          categoryId: existing.categoryId,
+          unit: existing.unit,
+          purchasePrice: Number(existing.purchasePrice),
+          sellingPrice: Number(existing.sellingPrice),
+          minimumStock: Number(existing.minimumStock),
+          isActive: existing.isActive,
+          taxCategory: existing.taxCategory,
+          priceIncludesVat: existing.priceIncludesVat,
+          units: existing.productUnits,
+        },
+        after: {
+          sku: data.sku,
+          name: data.name,
+          categoryId: data.categoryId ?? null,
+          unit: data.unit,
+          purchasePrice: data.purchasePrice,
+          sellingPrice: data.sellingPrice,
+          minimumStock: data.minimumStock,
+          isActive: data.isActive,
+          taxCategory: data.taxCategory,
+          priceIncludesVat: data.priceIncludesVat,
+          units: unitCheck.rows.map((row) => ({
+            unit: row.unit,
+            conversionFactor: row.conversionFactor,
+            sellingPriceOverride: row.sellingPriceOverride ?? null,
+            isActive: row.isActive,
+          })),
+        },
+      });
     });
 
     revalidateInventory(data.productId);
@@ -625,6 +730,8 @@ export async function adjustStockAction(
         );
       }
 
+      await lockWarehouseKeys(tx, user.companyId, [warehouse.id]);
+
       const stock = await tx.productStock.findUnique({
         where: {
           companyId_productId_warehouseId: {
@@ -670,6 +777,7 @@ export async function adjustStockAction(
               delta:
                 data.movementType === "STOCK_IN" ? amount : amount.neg(),
             }),
+        actor: user,
       });
 
       const movement = await tx.stockMovement.create({
@@ -720,6 +828,29 @@ export async function adjustStockAction(
         }
       }
 
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Product",
+        entityId: product.id,
+        description: `Stok ${product.name} disesuaikan (${data.movementType}).`,
+        before: {
+          warehouseId: warehouse.id,
+          stockQuantity: Number(previous),
+        },
+        after: {
+          warehouseId: warehouse.id,
+          stockQuantity: Number(balance.newQuantity),
+        },
+        metadata: {
+          movementId: movement.id,
+          movementType: data.movementType,
+          warehouseName: warehouse.name,
+          reason: data.reason,
+          enteredQuantity: Number(entered),
+          unit: resolved.label,
+        },
+      });
+
       return {
         name: product.name,
         newQuantity: balance.newQuantity,
@@ -764,14 +895,30 @@ export async function createCategoryAction(
       };
     }
 
-    const category = await prisma.category.create({
-      data: {
-        companyId: user.companyId,
-        name: parsed.data.name,
-        description: parsed.data.description ?? null,
-        isActive: parsed.data.isActive,
-      },
-      select: { id: true, name: true },
+    const category = await prisma.$transaction(async (tx) => {
+      const created = await tx.category.create({
+        data: {
+          companyId: user.companyId,
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          isActive: parsed.data.isActive,
+        },
+        select: { id: true, name: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "Category",
+        entityId: created.id,
+        description: `Kategori "${created.name}" ditambahkan.`,
+        after: {
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          isActive: parsed.data.isActive,
+        },
+      });
+
+      return created;
     });
 
     revalidateInventory();
@@ -801,7 +948,12 @@ export async function updateCategoryAction(
 
     const existing = await prisma.category.findFirst({
       where: { id: categoryId, companyId: user.companyId },
-      select: { id: true },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        isActive: true,
+      },
     });
     if (!existing) throw new ActionError("Kategori tidak ditemukan.", "NOT_FOUND");
 
@@ -822,13 +974,32 @@ export async function updateCategoryAction(
       };
     }
 
-    await prisma.category.update({
-      where: { id: categoryId },
-      data: {
-        name: parsed.data.name,
-        description: parsed.data.description ?? null,
-        isActive: parsed.data.isActive,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.category.update({
+        where: { id: categoryId },
+        data: {
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          isActive: parsed.data.isActive,
+        },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Category",
+        entityId: categoryId,
+        description: `Kategori "${parsed.data.name}" diperbarui.`,
+        before: {
+          name: existing.name,
+          description: existing.description,
+          isActive: existing.isActive,
+        },
+        after: {
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          isActive: parsed.data.isActive,
+        },
+      });
     });
 
     revalidateInventory();
@@ -851,7 +1022,13 @@ export async function deleteCategoryAction(
 
     const category = await prisma.category.findFirst({
       where: { id: categoryId, companyId: user.companyId },
-      select: { id: true, name: true, _count: { select: { products: true } } },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        isActive: true,
+        _count: { select: { products: true } },
+      },
     });
     if (!category) throw new ActionError("Kategori tidak ditemukan.", "NOT_FOUND");
 
@@ -862,7 +1039,21 @@ export async function deleteCategoryAction(
       );
     }
 
-    await prisma.category.delete({ where: { id: categoryId } });
+    await prisma.$transaction(async (tx) => {
+      await tx.category.delete({ where: { id: categoryId } });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "DELETE",
+        entityType: "Category",
+        entityId: categoryId,
+        description: `Kategori "${category.name}" dihapus.`,
+        before: {
+          name: category.name,
+          description: category.description,
+          isActive: category.isActive,
+        },
+      });
+    });
 
     revalidateInventory();
     return { ok: true, message: `Kategori "${category.name}" dihapus.` };

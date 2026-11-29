@@ -1,11 +1,26 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PAGE_SIZE } from "@/lib/constants";
+import { getAllowedWarehouseIds } from "@/lib/branch-access";
+import type { CurrentUser } from "@/lib/auth-guards";
+
+/** A transfer touches stock in two warehouses — visible when EITHER side is
+ * in the user's allowed branches. */
+async function transferScopeWhere(user: CurrentUser) {
+  const ids = await getAllowedWarehouseIds(user);
+  return {
+    OR: [
+      { fromWarehouseId: { in: ids } },
+      { toWarehouseId: { in: ids } },
+    ],
+  } satisfies Prisma.StockTransferWhereInput;
+}
 
 export type TransferStatusFilter = "all" | "DRAFT" | "COMPLETED" | "CANCELLED";
 
 export interface TransferListParams {
   companyId: string;
+  user: CurrentUser;
   status?: TransferStatusFilter;
   q?: string;
   from?: Date;
@@ -38,6 +53,7 @@ export interface TransferListResult {
 
 export async function getTransferList({
   companyId,
+  user,
   status = "all",
   q,
   from,
@@ -50,6 +66,7 @@ export async function getTransferList({
 
   const where: Prisma.StockTransferWhereInput = {
     companyId,
+    ...(await transferScopeWhere(user)),
     ...(status !== "all" ? { status: status as Prisma.StockTransferWhereInput["status"] } : {}),
     ...(from || to
       ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) } }
@@ -110,12 +127,22 @@ export interface TransferStats {
   cancelled: number;
 }
 
-export async function getTransferStats(companyId: string): Promise<TransferStats> {
+export async function getTransferStats(
+  companyId: string,
+  user: CurrentUser,
+): Promise<TransferStats> {
+  const scope = await transferScopeWhere(user);
   const [total, draft, completed, cancelled] = await Promise.all([
-    prisma.stockTransfer.count({ where: { companyId } }),
-    prisma.stockTransfer.count({ where: { companyId, status: "DRAFT" } }),
-    prisma.stockTransfer.count({ where: { companyId, status: "COMPLETED" } }),
-    prisma.stockTransfer.count({ where: { companyId, status: "CANCELLED" } }),
+    prisma.stockTransfer.count({ where: { companyId, ...scope } }),
+    prisma.stockTransfer.count({
+      where: { companyId, ...scope, status: "DRAFT" },
+    }),
+    prisma.stockTransfer.count({
+      where: { companyId, ...scope, status: "COMPLETED" },
+    }),
+    prisma.stockTransfer.count({
+      where: { companyId, ...scope, status: "CANCELLED" },
+    }),
   ]);
   return { total, draft, completed, cancelled };
 }
@@ -148,11 +175,14 @@ export interface TransferDetail {
 export async function getTransferDetail(
   companyId: string,
   transferId: string,
+  user: CurrentUser,
 ): Promise<TransferDetail | null> {
   const transfer = await prisma.stockTransfer.findFirst({
     where: { id: transferId, companyId },
     select: {
       id: true,
+      fromWarehouseId: true,
+      toWarehouseId: true,
       transferNumber: true,
       status: true,
       note: true,
@@ -177,6 +207,14 @@ export async function getTransferDetail(
   });
 
   if (!transfer) return null;
+
+  const allowedIds = await getAllowedWarehouseIds(user);
+  if (
+    !allowedIds.includes(transfer.fromWarehouseId) &&
+    !allowedIds.includes(transfer.toWarehouseId)
+  ) {
+    return null;
+  }
 
   return {
     id: transfer.id,
@@ -223,7 +261,9 @@ export interface TransferProductOption {
 
 export async function getTransferProductOptions(
   companyId: string,
+  user: CurrentUser,
 ): Promise<TransferProductOption[]> {
+  const warehouseIds = await getAllowedWarehouseIds(user);
   const products = await prisma.product.findMany({
     where: { companyId, isActive: true },
     orderBy: { name: "asc" },
@@ -233,7 +273,10 @@ export async function getTransferProductOptions(
       name: true,
       sku: true,
       unit: true,
-      productStocks: { select: { warehouseId: true, quantity: true } },
+      productStocks: {
+        where: { warehouseId: { in: warehouseIds } },
+        select: { warehouseId: true, quantity: true },
+      },
       productUnits: {
         where: { isActive: true },
         orderBy: [{ sortOrder: "asc" }, { unit: "asc" }],

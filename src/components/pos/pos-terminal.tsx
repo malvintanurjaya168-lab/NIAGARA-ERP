@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -47,7 +48,7 @@ import {
   type PaymentMethodValue,
 } from "@/lib/constants";
 import { formatIDR, formatNumber, formatQuantity } from "@/lib/format";
-import type { PosProduct, PosWarehouse } from "@/lib/queries/pos";
+import type { PosCustomer, PosProduct, PosWarehouse } from "@/lib/queries/pos";
 import { cn } from "@/lib/utils";
 
 interface UnitOption {
@@ -117,10 +118,12 @@ function paymentIcon(method: PaymentMethodValue) {
 export function PosTerminal({
   products,
   warehouses,
+  customers,
   selectedWarehouseId,
 }: {
   products: PosProduct[];
   warehouses: PosWarehouse[];
+  customers: PosCustomer[];
   selectedWarehouseId: string;
 }) {
   const router = useRouter();
@@ -136,9 +139,11 @@ export function PosTerminal({
     null,
   );
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodValue>("CASH");
+  const [customerId, setCustomerId] = useState<string>("walk-in");
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [pending, startTransition] = useTransition();
+  const reduceMotion = useReducedMotion();
 
   const productMap = useMemo(
     () => new Map(products.map((product) => [product.id, product])),
@@ -332,6 +337,7 @@ export function PosTerminal({
       formData.set("paymentMethod", paymentMethod);
       formData.set("clientRequestId", requestId);
       formData.set("warehouseId", selectedWarehouseId);
+      if (customerId !== "walk-in") formData.set("customerId", customerId);
 
       const result = await checkoutAction(formData);
 
@@ -342,6 +348,7 @@ export function PosTerminal({
 
       setReceipt(result);
       setCart({});
+      setCustomerId("walk-in");
       setRequestId(crypto.randomUUID());
       router.refresh();
     });
@@ -544,9 +551,12 @@ export function PosTerminal({
                   const options = unitMap.get(line.product.id) ?? [];
                   const baseQty = lineBaseQty(line);
                   return (
-                  <li
+                  <motion.li
                     key={key}
                     className="rounded-lg px-2 py-2 transition-colors hover:bg-muted/50"
+                    initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                    animate={reduceMotion ? undefined : { opacity: 1, y: 0 }}
+                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -620,11 +630,31 @@ export function PosTerminal({
                         {formatIDR(line.unitPrice * line.quantity)}
                       </p>
                     </div>
-                  </li>
+                  </motion.li>
                   );
                 })}
               </ul>
             )}
+          </div>
+
+          <div className="border-t border-border/70 px-4 py-3">
+            <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Pelanggan
+            </p>
+            <Select value={customerId} onValueChange={setCustomerId}>
+              <SelectTrigger className="h-9 text-[12px]">
+                <SelectValue placeholder="Pelanggan Umum" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="walk-in">Pelanggan Umum</SelectItem>
+                {customers.map((customer) => (
+                  <SelectItem key={customer.id} value={customer.id}>
+                    {customer.name}
+                    {customer.code ? ` (${customer.code})` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="border-t border-border/70 px-4 py-3">

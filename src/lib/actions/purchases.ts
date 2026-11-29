@@ -7,8 +7,15 @@ import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
 import { ActionError, type ActionResult } from "@/lib/errors";
 import { todayKey } from "@/lib/periods";
-import { applyStockDelta } from "@/lib/stock";
+import { applyStockDelta, lockWarehouseKeys } from "@/lib/stock";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { recordCostInbound } from "@/lib/costing";
+import {
+  postJournal,
+  requireMappedAccountId,
+  roundMoney,
+} from "@/lib/journal";
+import { requireTaxAccount } from "@/lib/tax/accounts";
 import {
   resolveUnit,
   toBaseQuantity,
@@ -91,6 +98,22 @@ const receiveSchema = z.object({
     .array(receiveItemSchema)
     .min(1, "Minimal satu item diperlukan.")
     .max(100, "Terlalu banyak item dalam satu penerimaan."),
+  inputVatAmount: z.coerce.number().min(0).max(1_000_000_000_000).optional(),
+  vatRecoverable: z.boolean().optional(),
+  taxInvoiceNumber: z.preprocess(
+    (value) =>
+      value === null || (typeof value === "string" && value.trim() === "")
+        ? undefined
+        : value,
+    z.string().trim().max(60).optional(),
+  ),
+  taxInvoiceDate: z.preprocess(
+    (value) =>
+      value === null || (typeof value === "string" && value.trim() === "")
+        ? undefined
+        : value,
+    z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal faktur pajak tidak valid.").optional(),
+  ),
 });
 
 function validationError(error: z.ZodError): ActionResult {
@@ -362,7 +385,7 @@ export async function createPurchaseAction(
             .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0))
             .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-          return tx.purchase.create({
+          const created = await tx.purchase.create({
             data: {
               companyId: user.companyId,
               purchaseNumber,
@@ -389,6 +412,32 @@ export async function createPurchaseAction(
             },
             select: { id: true, purchaseNumber: true },
           });
+
+          await writeAuditLog(tx, user.companyId, auditActor(user), {
+            action: "CREATE",
+            entityType: "Purchase",
+            entityId: created.id,
+            description: `Draft pembelian ${created.purchaseNumber} dibuat.`,
+            after: {
+              purchaseNumber: created.purchaseNumber,
+              supplierId: data.supplierId,
+              warehouseId: data.warehouseId,
+              status: "DRAFT",
+              note: data.note || null,
+              expectedAt: data.expectedAt ?? null,
+              totalAmount: Number(totalAmount),
+              items: lines.map((line) => ({
+                productId: line.productId,
+                unit: line.unitLabel,
+                enteredQuantity: Number(line.enteredQuantity),
+                baseQuantity: Number(line.baseQuantity),
+                purchasePrice: Number(line.purchasePrice),
+                lineTotal: Number(line.lineTotal),
+              })),
+            },
+          });
+
+          return created;
         });
         break;
       } catch (error) {
@@ -452,7 +501,16 @@ export async function updatePurchaseAction(
     await prisma.$transaction(async (tx) => {
       const existing = await tx.purchase.findFirst({
         where: { id: purchaseId, companyId: user.companyId },
-        select: { id: true, status: true },
+        select: {
+          id: true,
+          status: true,
+          purchaseNumber: true,
+          supplierId: true,
+          warehouseId: true,
+          note: true,
+          expectedAt: true,
+          totalAmount: true,
+        },
       });
       if (!existing) {
         throw new ActionError("Pembelian tidak ditemukan.", "NOT_FOUND");
@@ -507,6 +565,36 @@ export async function updatePurchaseAction(
           lineTotal: line.lineTotal,
         })),
       });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Purchase",
+        entityId: purchaseId,
+        description: `Draft pembelian ${existing.purchaseNumber} diperbarui.`,
+        before: {
+          supplierId: existing.supplierId,
+          warehouseId: existing.warehouseId,
+          note: existing.note,
+          expectedAt: existing.expectedAt,
+          totalAmount: Number(existing.totalAmount),
+        },
+        after: {
+          supplierId: data.supplierId,
+          warehouseId: data.warehouseId,
+          note: data.note || null,
+          expectedAt: data.expectedAt ?? null,
+          totalAmount: Number(totalAmount),
+          items: lines.map((line) => ({
+            productId: line.productId,
+            unit: line.unitLabel,
+            enteredQuantity: Number(line.enteredQuantity),
+            baseQuantity: Number(line.baseQuantity),
+            purchasePrice: Number(line.purchasePrice),
+            lineTotal: Number(line.lineTotal),
+          })),
+        },
+        metadata: { purchaseNumber: existing.purchaseNumber },
+      });
     });
 
     revalidatePurchases(purchaseId);
@@ -527,32 +615,45 @@ export async function submitPurchaseAction(
 
     const { purchaseId } = parsed.data;
 
-    const result = await prisma.purchase.updateMany({
-      where: {
-        id: purchaseId,
-        companyId: user.companyId,
-        status: "DRAFT",
-      },
-      data: { status: "ORDERED", orderedAt: new Date() },
-    });
-
-    if (result.count === 0) {
-      const existing = await prisma.purchase.findFirst({
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.purchase.findFirst({
         where: { id: purchaseId, companyId: user.companyId },
-        select: { status: true, purchaseNumber: true },
+        select: { id: true, status: true, purchaseNumber: true },
       });
       if (!existing) {
         throw new ActionError("Pembelian tidak ditemukan.", "NOT_FOUND");
       }
-      throw new ActionError(
-        existing.status === "CANCELLED"
-          ? "Pembelian yang dibatalkan tidak dapat dikirim."
-          : existing.status === "DRAFT"
-            ? "Gagal mengubah status pembelian. Coba lagi."
-            : "Hanya draft pembelian yang dapat dikirim sebagai pesanan.",
-        "CONFLICT",
-      );
-    }
+
+      const result = await tx.purchase.updateMany({
+        where: {
+          id: purchaseId,
+          companyId: user.companyId,
+          status: "DRAFT",
+        },
+        data: { status: "ORDERED", orderedAt: new Date() },
+      });
+
+      if (result.count === 0) {
+        throw new ActionError(
+          existing.status === "CANCELLED"
+            ? "Pembelian yang dibatalkan tidak dapat dikirim."
+            : existing.status === "DRAFT"
+              ? "Gagal mengubah status pembelian. Coba lagi."
+              : "Hanya draft pembelian yang dapat dikirim sebagai pesanan.",
+          "CONFLICT",
+        );
+      }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "SUBMIT",
+        entityType: "Purchase",
+        entityId: purchaseId,
+        description: `Pesanan pembelian ${existing.purchaseNumber} dikirim.`,
+        before: { status: "DRAFT" },
+        after: { status: "ORDERED" },
+        metadata: { purchaseNumber: existing.purchaseNumber },
+      });
+    });
 
     revalidatePurchases(purchaseId);
     return { ok: true, message: "Pesanan pembelian dikirim." };
@@ -578,6 +679,7 @@ export async function cancelPurchaseAction(
         select: {
           id: true,
           status: true,
+          purchaseNumber: true,
           items: {
             select: { receivedBaseQuantity: true },
           },
@@ -620,6 +722,17 @@ export async function cancelPurchaseAction(
           "CONFLICT",
         );
       }
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CANCEL",
+        entityType: "Purchase",
+        entityId: purchaseId,
+        description: `Pembelian ${purchase.purchaseNumber} dibatalkan.`,
+        before: { status: purchase.status },
+        after: { status: "CANCELLED" },
+        metadata: { purchaseNumber: purchase.purchaseNumber },
+      });
+
       return purchase;
     });
 
@@ -649,6 +762,12 @@ export async function receivePurchaseAction(
       clientRequestId: formData.get("clientRequestId"),
       note: formData.get("note"),
       items: rawItems,
+      inputVatAmount: formData.get("inputVatAmount") || undefined,
+      vatRecoverable:
+        formData.get("vatRecoverable") === "on" ||
+        formData.get("vatRecoverable") === "true",
+      taxInvoiceNumber: formData.get("taxInvoiceNumber"),
+      taxInvoiceDate: formData.get("taxInvoiceDate"),
     });
     if (!parsed.success) return validationError(parsed.error);
 
@@ -715,6 +834,7 @@ export async function receivePurchaseAction(
           if (!purchase) {
             throw new ActionError("Pembelian tidak ditemukan.", "NOT_FOUND");
           }
+          await lockWarehouseKeys(tx, user.companyId, [purchase.warehouseId]);
           if (purchase.status !== "ORDERED" && purchase.status !== "PARTIALLY_RECEIVED") {
             throw new ActionError(
               purchase.status === "RECEIVED"
@@ -802,6 +922,10 @@ export async function receivePurchaseAction(
               receivedById: user.id,
               note: data.note || null,
               clientRequestId: data.clientRequestId,
+              inputVatAmount: new Prisma.Decimal(data.inputVatAmount ?? 0),
+              vatRecoverable: data.vatRecoverable === true,
+              taxInvoiceNumber: data.taxInvoiceNumber || null,
+              taxInvoiceDate: data.taxInvoiceDate ? new Date(`${data.taxInvoiceDate}T00:00:00.000Z`) : null,
               items: {
                 create: validated.map(({ line, item, baseQuantity }) => ({
                   companyId: user.companyId,
@@ -814,7 +938,13 @@ export async function receivePurchaseAction(
                 })),
               },
             },
-            select: { id: true, receiptNumber: true, purchaseId: true },
+            select: {
+              id: true,
+              receiptNumber: true,
+              purchaseId: true,
+              inputVatAmount: true,
+              vatRecoverable: true,
+            },
           });
 
           const reason = `Penerimaan ${receiptNumber} (${purchase.purchaseNumber})`;
@@ -843,6 +973,7 @@ export async function receivePurchaseAction(
               productId: item.productId,
               warehouseId: purchase.warehouseId,
               delta: baseQuantity,
+              actor: user,
             });
 
             await tx.stockMovement.create({
@@ -869,7 +1000,8 @@ export async function receivePurchaseAction(
           }
 
           // Cost inbound: one layer/balance update per receipt item so each
-          // delivery keeps its own cost provenance.
+          // delivery keeps its own cost provenance. The receipt's journal
+          // value is the same baseQuantity x baseUnitPrice sum.
           const receiptItems = await tx.purchaseReceiptItem.findMany({
             where: { receiptId: created.id, companyId: user.companyId },
             select: {
@@ -880,6 +1012,7 @@ export async function receivePurchaseAction(
               },
             },
           });
+          let receiptValue = new Prisma.Decimal(0);
           for (const receiptItem of receiptItems) {
             await recordCostInbound(tx, {
               companyId: user.companyId,
@@ -888,6 +1021,61 @@ export async function receivePurchaseAction(
               unitCost: receiptItem.purchaseItem.baseUnitPrice,
               sourceType: "PURCHASE_RECEIPT",
               sourceId: receiptItem.id,
+            });
+            receiptValue = receiptValue.add(
+              receiptItem.baseQuantity.mul(
+                receiptItem.purchaseItem.baseUnitPrice,
+              ),
+            );
+          }
+
+          // Automatic journal per actual receipt: Dr inventory (+ recoverable
+          // input VAT when the company is PKP) / Cr accounts payable for the
+          // gross supplier liability. Non-recoverable input VAT capitalizes
+          // into the inventory debit; it is never silently dropped.
+          const inputVat = roundMoney(
+            new Prisma.Decimal(created.inputVatAmount ?? 0),
+          );
+          const taxProfile = await tx.companyTaxProfile.findUnique({
+            where: { companyId: user.companyId },
+            select: { pkpStatus: true },
+          });
+          const vatRecoverable =
+            created.vatRecoverable && taxProfile?.pkpStatus === true && inputVat.gt(0);
+          const payableAmount = roundMoney(receiptValue.add(inputVat));
+          const inventoryDebit = vatRecoverable
+            ? roundMoney(receiptValue)
+            : payableAmount;
+          const journalAmount = payableAmount;
+          if (journalAmount.gt(0)) {
+            const inventoryAccountId = await requireMappedAccountId(
+              tx,
+              user.companyId,
+              "INVENTORY",
+            );
+            const payableAccountId = await requireMappedAccountId(
+              tx,
+              user.companyId,
+              "ACCOUNTS_PAYABLE",
+            );
+            const lines: { accountId: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal }[] = [
+              { accountId: inventoryAccountId, debit: inventoryDebit },
+            ];
+            if (vatRecoverable) {
+              lines.push({
+                accountId: await requireTaxAccount(tx, user.companyId, "INPUT_VAT"),
+                debit: inputVat,
+              });
+            }
+            lines.push({ accountId: payableAccountId, credit: journalAmount });
+            await postJournal(tx, {
+              companyId: user.companyId,
+              sourceType: "PURCHASE_RECEIPT",
+              sourceId: created.id,
+              description: `Penerimaan ${created.receiptNumber} (${purchase.purchaseNumber})`,
+              memo: data.note || undefined,
+              lines,
+              createdById: user.id,
             });
           }
 
@@ -912,6 +1100,31 @@ export async function receivePurchaseAction(
             data: allReceived
               ? { status: "RECEIVED", receivedAt: new Date() }
               : { status: "PARTIALLY_RECEIVED" },
+          });
+
+          await writeAuditLog(tx, user.companyId, auditActor(user), {
+            action: "RECEIVE",
+            entityType: "PurchaseReceipt",
+            entityId: created.id,
+            description: `Penerimaan ${created.receiptNumber} untuk ${purchase.purchaseNumber}.`,
+            after: {
+              receiptNumber: created.receiptNumber,
+              purchaseId: purchase.id,
+              purchaseNumber: purchase.purchaseNumber,
+              note: data.note || null,
+              totalValue: Number(roundMoney(receiptValue)),
+              items: validated.map(({ line, item, baseQuantity }) => ({
+                productId: item.productId,
+                unit: item.unitSnapshot,
+                enteredQuantity: Number(line.quantity),
+                baseQuantity: Number(baseQuantity),
+              })),
+            },
+            metadata: {
+              purchaseId: purchase.id,
+              purchaseNumber: purchase.purchaseNumber,
+              allReceived,
+            },
           });
 
           return {

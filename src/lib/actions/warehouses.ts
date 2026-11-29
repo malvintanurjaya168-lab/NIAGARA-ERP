@@ -5,7 +5,9 @@ import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireActionUser } from "@/lib/auth-guards";
+import { auditActor, writeAuditLog } from "@/lib/audit";
 import { ActionError, type ActionResult } from "@/lib/errors";
+import { requireDefaultBranchId } from "@/lib/branches";
 
 const warehouseSchema = z.object({
   code: z
@@ -96,16 +98,36 @@ export async function createWarehouseAction(
     const conflict = await assertNoDuplicateCode(user.companyId, data.code);
     if (conflict) return conflict;
 
-    const warehouse = await prisma.warehouse.create({
-      data: {
-        companyId: user.companyId,
-        code: data.code,
-        name: data.name,
-        address: data.address || null,
-        isActive: true,
-        isDefault: false,
-      },
-      select: { id: true, code: true, name: true },
+    const warehouse = await prisma.$transaction(async (tx) => {
+      const branchId = await requireDefaultBranchId(tx, user.companyId);
+      const created = await tx.warehouse.create({
+        data: {
+          companyId: user.companyId,
+          code: data.code,
+          name: data.name,
+          address: data.address || null,
+          isActive: true,
+          isDefault: false,
+          branchId,
+        },
+        select: { id: true, code: true, name: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "CREATE",
+        entityType: "Warehouse",
+        entityId: created.id,
+        description: `Gudang "${created.code} - ${created.name}" ditambahkan.`,
+        after: {
+          code: data.code,
+          name: data.name,
+          address: data.address || null,
+          isActive: true,
+          isDefault: false,
+        },
+      });
+
+      return created;
     });
 
     revalidateWarehouses();
@@ -137,7 +159,7 @@ export async function updateWarehouseAction(
 
     const existing = await prisma.warehouse.findFirst({
       where: { id: data.warehouseId, companyId: user.companyId },
-      select: { id: true },
+      select: { id: true, code: true, name: true, address: true },
     });
     if (!existing) {
       throw new ActionError("Gudang tidak ditemukan.", "NOT_FOUND");
@@ -150,14 +172,35 @@ export async function updateWarehouseAction(
     );
     if (conflict) return conflict;
 
-    const warehouse = await prisma.warehouse.update({
-      where: { id: data.warehouseId },
-      data: {
-        code: data.code,
-        name: data.name,
-        address: data.address || null,
-      },
-      select: { id: true, code: true, name: true },
+    const warehouse = await prisma.$transaction(async (tx) => {
+      const updated = await tx.warehouse.update({
+        where: { id: data.warehouseId },
+        data: {
+          code: data.code,
+          name: data.name,
+          address: data.address || null,
+        },
+        select: { id: true, code: true, name: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Warehouse",
+        entityId: data.warehouseId,
+        description: `Gudang "${updated.code} - ${updated.name}" diperbarui.`,
+        before: {
+          code: existing.code,
+          name: existing.name,
+          address: existing.address,
+        },
+        after: {
+          code: data.code,
+          name: data.name,
+          address: data.address || null,
+        },
+      });
+
+      return updated;
     });
 
     revalidateWarehouses();
@@ -191,9 +234,20 @@ export async function activateWarehouseAction(
       throw new ActionError("Gudang sudah aktif.", "CONFLICT");
     }
 
-    await prisma.warehouse.update({
-      where: { id: warehouse.id },
-      data: { isActive: true },
+    await prisma.$transaction(async (tx) => {
+      await tx.warehouse.update({
+        where: { id: warehouse.id },
+        data: { isActive: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "ACTIVATE",
+        entityType: "Warehouse",
+        entityId: warehouse.id,
+        description: `Gudang "${warehouse.code} - ${warehouse.name}" diaktifkan kembali.`,
+        before: { isActive: false },
+        after: { isActive: true },
+      });
     });
 
     revalidateWarehouses();
@@ -233,9 +287,20 @@ export async function deactivateWarehouseAction(
       );
     }
 
-    await prisma.warehouse.update({
-      where: { id: warehouse.id },
-      data: { isActive: false },
+    await prisma.$transaction(async (tx) => {
+      await tx.warehouse.update({
+        where: { id: warehouse.id },
+        data: { isActive: false },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "DEACTIVATE",
+        entityType: "Warehouse",
+        entityId: warehouse.id,
+        description: `Gudang "${warehouse.code} - ${warehouse.name}" dinonaktifkan.`,
+        before: { isActive: true },
+        after: { isActive: false },
+      });
     });
 
     revalidateWarehouses();
@@ -280,6 +345,15 @@ export async function setDefaultWarehouseAction(
       await tx.warehouse.update({
         where: { id: warehouse.id },
         data: { isDefault: true },
+      });
+
+      await writeAuditLog(tx, user.companyId, auditActor(user), {
+        action: "UPDATE",
+        entityType: "Warehouse",
+        entityId: warehouse.id,
+        description: `Gudang "${warehouse.code} - ${warehouse.name}" ditetapkan sebagai gudang default.`,
+        before: { isDefault: false },
+        after: { isDefault: true },
       });
     });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Prisma } from "@/generated/prisma/client";
 import { getPosCatalog, getPosWarehouses } from "@/lib/queries/pos";
+import { makeTestUser } from "@/test-utils/test-user";
 import {
   makeProduct,
   makeProductStock,
@@ -14,6 +15,7 @@ vi.mock("@/lib/prisma", async () => {
 });
 
 const CO = "co-a";
+const USER = makeTestUser();
 const WH = "55555555-5555-4555-8555-555555555551";
 const WH2 = "55555555-5555-4555-8555-555555555552";
 const P1 = "44444444-4444-4444-8444-444444444444";
@@ -76,7 +78,7 @@ function seed() {
 describe("getPosWarehouses", () => {
   it("returns only active warehouses, default first", async () => {
     seed();
-    const warehouses = await getPosWarehouses(CO);
+    const warehouses = await getPosWarehouses(CO, USER);
     expect(warehouses.map((w) => w.id)).toEqual([WH, WH2]);
     expect(warehouses[0]?.isDefault).toBe(true);
   });
@@ -85,7 +87,7 @@ describe("getPosWarehouses", () => {
 describe("getPosCatalog", () => {
   it("reports warehouse-specific availability, not the company total", async () => {
     seed();
-    const catalog = await getPosCatalog(CO, WH);
+    const catalog = await getPosCatalog(CO, WH, USER);
     const p1 = catalog.find((p) => p.id === P1);
     const p2 = catalog.find((p) => p.id === P2);
     expect(p1?.stockQuantity).toBe(6); // WH balance, not total 10
@@ -95,7 +97,7 @@ describe("getPosCatalog", () => {
 
   it("reflects the other warehouse's balances after switching", async () => {
     seed();
-    const catalog = await getPosCatalog(CO, WH2);
+    const catalog = await getPosCatalog(CO, WH2, USER);
     expect(catalog.find((p) => p.id === P1)?.stockQuantity).toBe(4);
     expect(catalog.find((p) => p.id === P2)?.stockQuantity).toBe(3);
   });

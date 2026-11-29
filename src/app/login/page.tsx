@@ -8,9 +8,17 @@ import {
   Waves,
 } from "lucide-react";
 import { Logo } from "@/components/brand/logo";
+import {
+  AmbientGlow,
+  AmbientPanelLight,
+  LoginConstellation,
+  LoginWaveField,
+} from "@/components/motion/login-ambient";
+import { BubbleField } from "@/components/motion/bubble-field";
 import { getCurrentUser } from "@/lib/auth-guards";
 import { landingPathForRole } from "@/lib/roles";
 import { LoginForm } from "./login-form";
+import { ThemeToggle } from "@/components/theme/theme-toggle";
 
 export const metadata: Metadata = {
   title: "Masuk",
@@ -44,13 +52,21 @@ export default async function LoginPage() {
   }
 
   return (
-    <main className="grid min-h-dvh lg:grid-cols-[1.05fr_1fr]">
+    <main className="relative grid min-h-dvh lg:grid-cols-[1.05fr_1fr]">
+      {/* Unified ambient system — one wave coordinate space + bubble canvas
+          spanning BOTH panels, behind all content (content sits at z-10). */}
+      <LoginWaveField />
+      <LoginConstellation />
+      <BubbleField />
       <section className="relative hidden overflow-hidden bg-[#0B2929] px-12 py-14 text-white lg:flex lg:flex-col">
         <div className="aurora absolute inset-0 opacity-90" />
         <div className="absolute inset-0 surface-grid opacity-[0.18]" />
+        {/* Ambient decoration — behind all content, never interactive. */}
+        <AmbientGlow side="left" />
+        <AmbientPanelLight />
         <div className="relative z-10 flex items-center justify-between">
           <Logo tone="inverse" subtitle="ENTERPRISE RESOURCE PLANNING" />
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-medium tracking-wide text-white/70">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-medium tracking-wide text-white/80">
             <ShieldCheck className="size-3.5 text-brand-mint" />
             Enterprise-grade security
           </span>
@@ -64,7 +80,7 @@ export default async function LoginPage() {
           <h1 className="mt-7 text-balance text-4xl font-semibold leading-[1.12] tracking-tight xl:text-[3.15rem]">
             Kelola seluruh bisnis Anda dalam satu aliran kerja.
           </h1>
-          <p className="mt-5 max-w-md text-pretty text-[15px] leading-relaxed text-white/65">
+          <p className="mt-5 max-w-md text-pretty text-[15px] leading-relaxed text-white/80">
             NIAGARA menyatukan inventaris, penjualan, dan laporan keuangan dalam
             satu platform yang rapi, aman, dan mudah digunakan.
           </p>
@@ -76,8 +92,8 @@ export default async function LoginPage() {
                   <Icon className="size-[18px]" />
                 </span>
                 <div>
-                  <p className="text-sm font-medium text-white/90">{title}</p>
-                  <p className="mt-0.5 text-[13px] leading-relaxed text-white/50">
+                  <p className="text-sm font-medium text-white">{title}</p>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-white/60">
                     {description}
                   </p>
                 </div>
@@ -86,34 +102,17 @@ export default async function LoginPage() {
           </div>
         </div>
 
-        <div className="relative z-10 flex items-center justify-between text-[11px] text-white/40">
+        <div className="relative z-10 flex items-center justify-between text-[11px] text-white/55">
           <span>© {new Date().getFullYear()} NIAGARA ERP</span>
           <span>Isolasi data per perusahaan · RBAC · Jejak audit stok</span>
         </div>
-
-        <svg
-          aria-hidden
-          viewBox="0 0 800 220"
-          className="pointer-events-none absolute -bottom-6 left-0 w-full text-brand/30"
-        >
-          <path
-            d="M0 150 C 120 90, 220 210, 340 150 S 560 90, 680 150 S 900 210, 1000 150"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-          <path
-            d="M0 180 C 120 120, 220 240, 340 180 S 560 120, 680 180 S 900 240, 1000 180"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            opacity="0.55"
-          />
-        </svg>
       </section>
 
-      <section className="relative flex items-center justify-center px-5 py-10 sm:px-10">
+      <section className="relative flex items-center justify-center overflow-hidden px-5 py-10 sm:px-10">
+        {/* Soft teal ambient light behind the card — stays light, decorative. */}
+        <AmbientGlow side="right" />
         <div className="absolute inset-0 surface-grid opacity-40 [mask-image:radial-gradient(ellipse_at_center,black,transparent_75%)]" />
+        <ThemeToggle className="absolute right-4 top-4 z-20" />
         <div className="relative z-10 w-full max-w-[420px]">
           <div className="mb-8 flex items-center justify-between lg:hidden">
             <Logo />

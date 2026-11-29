@@ -24,6 +24,8 @@ export interface PartnerRow {
   address: string | null;
   notes: string | null;
   isActive: boolean;
+  npwp: string | null;
+  pph23Exempt: boolean;
   createdAt: string;
 }
 
@@ -86,6 +88,8 @@ export async function getPartnerList({
         address: true,
         notes: true,
         isActive: true,
+        npwp: true,
+        pph23Exempt: true,
         createdAt: true,
       },
     }),
@@ -135,6 +139,8 @@ export interface PartnerDetail {
   address: string | null;
   notes: string | null;
   isActive: boolean;
+  npwp: string | null;
+  pph23Exempt: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -155,6 +161,8 @@ export async function getPartnerById(
       address: true,
       notes: true,
       isActive: true,
+      npwp: true,
+      pph23Exempt: true,
       createdAt: true,
       updatedAt: true,
     },

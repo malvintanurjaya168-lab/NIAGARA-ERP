@@ -169,6 +169,32 @@ export function PartnerFormDialog({
             <FieldError messages={errors?.address} />
           </div>
 
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="partner-npwp">NPWP (opsional)</Label>
+              <Input
+                id="partner-npwp"
+                name="npwp"
+                defaultValue={partner?.npwp ?? ""}
+                placeholder="01.234.567.8-901.000"
+                maxLength={30}
+                aria-invalid={Boolean(errors?.npwp)}
+              />
+              <FieldError messages={errors?.npwp} />
+            </div>
+            <label className="flex w-fit cursor-pointer items-center gap-2 self-end rounded-lg border border-border bg-muted/30 px-3 py-2">
+              <input
+                type="checkbox"
+                name="pph23Exempt"
+                defaultChecked={partner?.pph23Exempt ?? false}
+                className="size-3.5 accent-primary"
+              />
+              <span className="text-[12px] font-medium">
+                Bebas potong PPh 23
+              </span>
+            </label>
+          </div>
+
           <div className="space-y-1.5">
             <Label htmlFor="partner-notes">Catatan (opsional)</Label>
             <Textarea

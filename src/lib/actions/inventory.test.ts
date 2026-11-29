@@ -59,6 +59,9 @@ function fd(entries: Record<string, string>): FormData {
 
 function seed() {
   resetInventoryRows({
+    userBranchAccesses: [
+      { companyId: "co-a", userId: "user-1", branchId: "branch-pusat" },
+    ],
     warehouses: [
       makeWarehouse({ id: WH, companyId: "co-a", code: "D", isDefault: true }),
       makeWarehouse({ id: WH2, companyId: "co-a", code: "W2" }),
