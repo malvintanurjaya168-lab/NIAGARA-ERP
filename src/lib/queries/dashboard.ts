@@ -7,6 +7,7 @@ import {
   jakartaDayStart,
   todayKey,
 } from "@/lib/periods";
+import { effectiveItemCOGS } from "@/lib/costing";
 
 const ZERO = new Prisma.Decimal(0);
 
@@ -119,7 +120,12 @@ export async function getDashboardData(companyId: string): Promise<DashboardData
     }),
     prisma.saleItem.findMany({
       where: { sale: { companyId, status: "COMPLETED" } },
-      select: { quantity: true, purchaseCostSnapshot: true },
+      select: {
+        quantity: true,
+        baseQuantity: true,
+        purchaseCostSnapshot: true,
+        costAmount: true,
+      },
     }),
     prisma.sale.findMany({
       where: {
@@ -131,7 +137,7 @@ export async function getDashboardData(companyId: string): Promise<DashboardData
     prisma.saleItem.groupBy({
       by: ["productId"],
       where: { sale: { companyId, status: "COMPLETED" } },
-      _sum: { quantity: true, subtotal: true },
+      _sum: { baseQuantity: true, subtotal: true },
       orderBy: { _sum: { subtotal: "desc" } },
       take: 5,
     }),
@@ -174,9 +180,7 @@ export async function getDashboardData(companyId: string): Promise<DashboardData
 
   let cogs = ZERO;
   for (const item of cogsItems) {
-    cogs = cogs.add(
-      decimal(item.purchaseCostSnapshot).mul(decimal(item.quantity)),
-    );
+    cogs = cogs.add(effectiveItemCOGS(item));
   }
 
   const grossProfit = totalRevenue.sub(cogs);
@@ -243,7 +247,7 @@ export async function getDashboardData(companyId: string): Promise<DashboardData
         productId: group.productId,
         name: product?.name ?? "Produk",
         sku: product?.sku ?? "-",
-        units: Number(group._sum.quantity ?? 0),
+        units: Number(group._sum.baseQuantity ?? 0),
         revenue: Number(group._sum.subtotal ?? 0),
       };
     }),

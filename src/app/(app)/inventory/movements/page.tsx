@@ -54,6 +54,7 @@ export default async function StockMovementsPage({
 
   const list = await getStockMovements({
     companyId: user.companyId,
+    user,
     q,
     type,
     page,

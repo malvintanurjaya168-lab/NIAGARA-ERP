@@ -1,3 +1,6 @@
+"use client";
+
+import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 interface LogoMarkProps {
@@ -7,6 +10,12 @@ interface LogoMarkProps {
 }
 
 export function LogoMark({ size = 40, className, rounded = true }: LogoMarkProps) {
+  // Unique gradient id per instance: url(#…) paint-server references
+  // resolve to the FIRST element with that id in document order, and a
+  // gradient inside a display:none subtree (hidden panel, intro splash)
+  // cannot serve references — a shared id lets one hidden mark blank the
+  // N stroke of every visible mark.
+  const gradientId = `niagara-mark-gradient-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   return (
     <svg
       width={size}
@@ -18,7 +27,7 @@ export function LogoMark({ size = 40, className, rounded = true }: LogoMarkProps
       className={cn("shrink-0", className)}
     >
       <defs>
-        <linearGradient id="niagara-mark-gradient" x1="8" y1="8" x2="34" y2="34" gradientUnits="userSpaceOnUse">
+        <linearGradient id={gradientId} x1="8" y1="8" x2="34" y2="34" gradientUnits="userSpaceOnUse">
           <stop stopColor="#65C9AE" />
           <stop offset="1" stopColor="#168F82" />
         </linearGradient>
@@ -26,7 +35,7 @@ export function LogoMark({ size = 40, className, rounded = true }: LogoMarkProps
       {rounded ? <rect width="40" height="40" rx="11" fill="#0E3132" /> : null}
       <path
         d="M11 28.5V12.9c0-1.35 1.68-1.98 2.55-.96l12.9 15.1c.87 1.02 2.55.39 2.55-.96V11"
-        stroke="url(#niagara-mark-gradient)"
+        stroke={`url(#${gradientId})`}
         strokeWidth="3.3"
         strokeLinecap="round"
         strokeLinejoin="round"

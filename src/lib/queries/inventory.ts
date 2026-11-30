@@ -1,6 +1,9 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PAGE_SIZE, type StockMovementFilter } from "@/lib/constants";
+import { getInventoryValuation, getProductCostValue } from "@/lib/queries/costing";
+import { getAllowedWarehouseIds } from "@/lib/branch-access";
+import type { CurrentUser } from "@/lib/auth-guards";
 
 export type InventoryStatus = "all" | "in" | "low" | "out" | "attention";
 export type InventorySort = "recent" | "name" | "stock-asc" | "stock-desc" | "value";
@@ -147,10 +150,11 @@ export interface InventoryStats {
   inventoryValue: number;
   totalStock: number;
   categoryCount: number;
+  costingMethod: string;
 }
 
 export async function getInventoryStats(companyId: string): Promise<InventoryStats> {
-  const [totalProducts, activeProducts, lowStock, outOfStock, categoryCount, products] =
+  const [totalProducts, activeProducts, lowStock, outOfStock, categoryCount, products, valuation] =
     await Promise.all([
       prisma.product.count({ where: { companyId } }),
       prisma.product.count({ where: { companyId, isActive: true } }),
@@ -167,16 +171,13 @@ export async function getInventoryStats(companyId: string): Promise<InventorySta
       prisma.category.count({ where: { companyId, isActive: true } }),
       prisma.product.findMany({
         where: { companyId, isActive: true },
-        select: { stockQuantity: true, purchasePrice: true },
+        select: { stockQuantity: true },
       }),
+      getInventoryValuation(companyId),
     ]);
 
-  let inventoryValue = new Prisma.Decimal(0);
   let totalStock = new Prisma.Decimal(0);
   for (const product of products) {
-    inventoryValue = inventoryValue.add(
-      product.stockQuantity.mul(product.purchasePrice),
-    );
     totalStock = totalStock.add(product.stockQuantity);
   }
 
@@ -185,9 +186,10 @@ export async function getInventoryStats(companyId: string): Promise<InventorySta
     activeProducts,
     lowStock,
     outOfStock,
-    inventoryValue: Number(inventoryValue),
+    inventoryValue: valuation.totalValue,
     totalStock: Number(totalStock),
     categoryCount,
+    costingMethod: valuation.method,
   };
 }
 
@@ -234,6 +236,7 @@ export async function getCategories(companyId: string): Promise<CategoryRow[]> {
 
 export interface StockMovementListParams {
   companyId: string;
+  user: CurrentUser;
   q?: string;
   type?: StockMovementFilter;
   page?: number;
@@ -264,6 +267,7 @@ export interface StockMovementListResult {
 
 export async function getStockMovements({
   companyId,
+  user,
   q,
   type = "all",
   page = 1,
@@ -272,8 +276,14 @@ export async function getStockMovements({
   const search = q?.trim();
   const safePage = Math.max(1, Math.floor(page));
 
+  const allowedWarehouseIds = await getAllowedWarehouseIds(user);
   const where: Prisma.StockMovementWhereInput = {
     companyId,
+    // Legacy NULL-warehouse movements carry no branch and stay visible.
+    OR: [
+      { warehouseId: null },
+      { warehouseId: { in: allowedWarehouseIds } },
+    ],
     ...(type !== "all" ? { movementType: type } : {}),
     ...(search
       ? {
@@ -344,6 +354,15 @@ export interface ProductMovement {
   createdBy: string;
 }
 
+export interface ProductUnitInfo {
+  id: string;
+  unit: string;
+  conversionFactor: number;
+  sellingPriceOverride: number | null;
+  isActive: boolean;
+  sortOrder: number;
+}
+
 export interface ProductDetail {
   id: string;
   sku: string;
@@ -354,18 +373,25 @@ export interface ProductDetail {
   stockQuantity: number;
   minimumStock: number;
   isActive: boolean;
+  taxCategory: string;
+  priceIncludesVat: boolean;
   createdAt: string;
   updatedAt: string;
   category: { id: string; name: string } | null;
+  units: ProductUnitInfo[];
   movements: ProductMovement[];
   soldUnits: number;
   soldRevenue: number;
+  costingMethod: string;
+  costValue: number | null;
 }
 
 export async function getProductDetail(
   companyId: string,
   productId: string,
+  user: CurrentUser,
 ): Promise<ProductDetail | null> {
+  const allowedWarehouseIds = await getAllowedWarehouseIds(user);
   const product = await prisma.product.findFirst({
     where: { id: productId, companyId },
     select: {
@@ -378,10 +404,29 @@ export async function getProductDetail(
       stockQuantity: true,
       minimumStock: true,
       isActive: true,
+      taxCategory: true,
+      priceIncludesVat: true,
       createdAt: true,
       updatedAt: true,
       category: { select: { id: true, name: true } },
+      productUnits: {
+        orderBy: [{ sortOrder: "asc" }, { unit: "asc" }],
+        select: {
+          id: true,
+          unit: true,
+          conversionFactor: true,
+          sellingPriceOverride: true,
+          isActive: true,
+          sortOrder: true,
+        },
+      },
       stockMovements: {
+        where: {
+          OR: [
+            { warehouseId: null },
+            { warehouseId: { in: allowedWarehouseIds } },
+          ],
+        },
         orderBy: { createdAt: "desc" },
         take: 20,
         select: {
@@ -402,8 +447,10 @@ export async function getProductDetail(
 
   const sold = await prisma.saleItem.aggregate({
     where: { productId, sale: { companyId, status: "COMPLETED" } },
-    _sum: { quantity: true, subtotal: true },
+    _sum: { baseQuantity: true, subtotal: true },
   });
+
+  const costInfo = await getProductCostValue(companyId, productId);
 
   return {
     id: product.id,
@@ -415,9 +462,22 @@ export async function getProductDetail(
     stockQuantity: Number(product.stockQuantity),
     minimumStock: Number(product.minimumStock),
     isActive: product.isActive,
+    taxCategory: product.taxCategory,
+    priceIncludesVat: product.priceIncludesVat,
     createdAt: product.createdAt.toISOString(),
     updatedAt: product.updatedAt.toISOString(),
     category: product.category,
+    units: product.productUnits.map((unit) => ({
+      id: unit.id,
+      unit: unit.unit,
+      conversionFactor: Number(unit.conversionFactor),
+      sellingPriceOverride:
+        unit.sellingPriceOverride === null
+          ? null
+          : Number(unit.sellingPriceOverride),
+      isActive: unit.isActive,
+      sortOrder: unit.sortOrder,
+    })),
     movements: product.stockMovements.map((movement) => ({
       id: movement.id,
       movementType: movement.movementType,
@@ -428,7 +488,9 @@ export async function getProductDetail(
       createdAt: movement.createdAt.toISOString(),
       createdBy: movement.createdBy.fullName,
     })),
-    soldUnits: Number(sold._sum.quantity ?? 0),
+    soldUnits: Number(sold._sum.baseQuantity ?? 0),
     soldRevenue: Number(sold._sum.subtotal ?? 0),
+    costingMethod: costInfo.method,
+    costValue: costInfo.value,
   };
 }

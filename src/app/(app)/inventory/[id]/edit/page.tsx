@@ -19,7 +19,7 @@ export default async function EditProductPage({
   const user = await requirePagePermission("inventory.manage");
   const { id } = await params;
   const [product, categories] = await Promise.all([
-    getProductDetail(user.companyId, id),
+    getProductDetail(user.companyId, id, user),
     getCategoryOptions(user.companyId),
   ]);
 
@@ -58,7 +58,11 @@ export default async function EditProductPage({
             stockQuantity: product.stockQuantity,
             minimumStock: product.minimumStock,
             isActive: product.isActive,
+            taxCategory: product.taxCategory,
+            priceIncludesVat: product.priceIncludesVat,
+            units: product.units,
           }}
+          costingMethod={product.costingMethod}
         />
       </SectionCard>
     </div>

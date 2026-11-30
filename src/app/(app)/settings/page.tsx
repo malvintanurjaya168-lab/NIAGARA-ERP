@@ -4,9 +4,11 @@ import { Building2, CalendarRange, Clock, LockKeyhole } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { SectionCard } from "@/components/shared/section-card";
 import { CompanySettingsForm } from "@/components/settings/company-settings-form";
+import { CostingSettings } from "@/components/settings/costing-settings";
 import { PasswordForm } from "@/components/settings/password-form";
 import { requirePagePermission } from "@/lib/auth-guards";
 import { getCompanySettings } from "@/lib/queries/settings";
+import { getCostingPreview } from "@/lib/queries/costing";
 import { formatDate } from "@/lib/format";
 
 export const metadata: Metadata = { title: "Pengaturan" };
@@ -15,9 +17,12 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const user = await requirePagePermission("settings.manage");
-  const company = await getCompanySettings(user.companyId);
+  const [company, costingPreview] = await Promise.all([
+    getCompanySettings(user.companyId),
+    getCostingPreview(user.companyId),
+  ]);
 
-  if (!company) notFound();
+  if (!company || !costingPreview) notFound();
 
   const fiscalMonth = new Intl.DateTimeFormat("id-ID", { month: "long" }).format(
     new Date(2026, company.fiscalYearStartMonth - 1, 1),
@@ -53,6 +58,16 @@ export default async function SettingsPage() {
             action={<LockKeyhole className="size-4 text-muted-foreground" />}
           >
             <PasswordForm />
+          </SectionCard>
+
+          <SectionCard
+            title="Metode Costing"
+            description="Menentukan bagaimana HPP dan nilai persediaan dihitung."
+          >
+            <CostingSettings
+              preview={costingPreview}
+              canActivate={user.role === "OWNER"}
+            />
           </SectionCard>
 
           <SectionCard title="Informasi Sistem">

@@ -10,7 +10,6 @@ export function Providers({ children }: { children: React.ReactNode }) {
       attribute="class"
       defaultTheme="light"
       enableSystem={false}
-      disableTransitionOnChange
     >
       <TooltipProvider delayDuration={200}>
         {children}

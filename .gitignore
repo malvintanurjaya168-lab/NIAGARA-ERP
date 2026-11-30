@@ -43,3 +43,7 @@ next-env.d.ts
 
 # generated prisma client
 /src/generated
+
+# local verification artifacts
+/invoice-fixtures-out/
+/visual-check-out/

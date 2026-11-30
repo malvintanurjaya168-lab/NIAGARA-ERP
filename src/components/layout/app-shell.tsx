@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { PageTransition } from "@/components/motion/page-transition";
+import { ShellAmbient } from "@/components/motion/shell-ambient";
 import { Sidebar, SidebarContent } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
 import {
@@ -65,8 +66,10 @@ export function AppShell({
   }
 
   return (
-    <div className="relative flex min-h-dvh">
-      <div className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(60%_40%_at_100%_0%,rgba(101,201,174,0.08),transparent_60%)]" />
+    // isolate creates a stacking context so the -z-10 ambient layer paints
+    // above the body's opaque background but below all shell content.
+    <div className="relative isolate flex min-h-dvh">
+      <ShellAmbient />
 
       <Sidebar
         user={user}

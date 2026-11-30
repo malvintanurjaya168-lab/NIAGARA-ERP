@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { SALES_PAGE_SIZE } from "@/lib/constants";
+import { effectiveItemCOGS } from "@/lib/costing";
 
 export interface SalesListParams {
   companyId: string;
@@ -20,6 +21,7 @@ export interface SaleRow {
   transactionNumber: string;
   soldAt: string;
   cashierName: string;
+  warehouseName: string | null;
   paymentMethod: string;
   status: string;
   totalAmount: number;
@@ -86,6 +88,7 @@ export async function getSalesList({
         status: true,
         totalAmount: true,
         cashier: { select: { fullName: true } },
+        warehouse: { select: { name: true, code: true } },
         _count: { select: { items: true } },
       },
     }),
@@ -106,6 +109,9 @@ export async function getSalesList({
       transactionNumber: sale.transactionNumber,
       soldAt: sale.soldAt.toISOString(),
       cashierName: sale.cashier.fullName,
+      warehouseName: sale.warehouse
+        ? `${sale.warehouse.code} — ${sale.warehouse.name}`
+        : null,
       paymentMethod: sale.paymentMethod,
       status: sale.status,
       totalAmount: Number(sale.totalAmount),
@@ -142,6 +148,10 @@ export interface SaleItemDetail {
   sku: string;
   unit: string;
   quantity: number;
+  baseQuantity: number;
+  conversionFactorSnapshot: number;
+  /** Current base-unit label of the product (locked once history exists). */
+  baseUnit: string;
   sellingPrice: number;
   purchaseCost: number;
   subtotal: number;
@@ -160,6 +170,7 @@ export interface SaleDetail {
   voidedByName: string | null;
   cashierName: string;
   cashierId: string;
+  warehouse: { name: string; code: string } | null;
   items: SaleItemDetail[];
   itemCount: number;
   cogs: number;
@@ -196,6 +207,7 @@ export async function getSaleDetail(
       cashierId: true,
       cashier: { select: { fullName: true } },
       voidedBy: { select: { fullName: true } },
+      warehouse: { select: { name: true, code: true } },
       company: {
         select: {
           name: true,
@@ -213,9 +225,13 @@ export async function getSaleDetail(
           skuSnapshot: true,
           unitSnapshot: true,
           quantity: true,
+          baseQuantity: true,
+          conversionFactorSnapshot: true,
           sellingPriceSnapshot: true,
           purchaseCostSnapshot: true,
+          costAmount: true,
           subtotal: true,
+          product: { select: { unit: true } },
         },
       },
     },
@@ -224,7 +240,7 @@ export async function getSaleDetail(
   if (!sale) return null;
 
   const cogs = sale.items.reduce(
-    (sum, item) => sum.add(item.purchaseCostSnapshot.mul(item.quantity)),
+    (sum, item) => sum.add(effectiveItemCOGS(item)),
     new Prisma.Decimal(0),
   );
 
@@ -241,6 +257,7 @@ export async function getSaleDetail(
     voidedByName: sale.voidedBy?.fullName ?? null,
     cashierName: sale.cashier.fullName,
     cashierId: sale.cashierId,
+    warehouse: sale.warehouse,
     itemCount: sale.items.length,
     items: sale.items.map((item) => ({
       id: item.id,
@@ -249,6 +266,9 @@ export async function getSaleDetail(
       sku: item.skuSnapshot,
       unit: item.unitSnapshot,
       quantity: Number(item.quantity),
+      baseQuantity: Number(item.baseQuantity),
+      conversionFactorSnapshot: Number(item.conversionFactorSnapshot),
+      baseUnit: item.product.unit,
       sellingPrice: Number(item.sellingPriceSnapshot),
       purchaseCost: Number(item.purchaseCostSnapshot),
       subtotal: Number(item.subtotal),

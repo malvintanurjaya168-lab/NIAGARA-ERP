@@ -171,7 +171,7 @@ function buildPlans() {
 async function main() {
   const company = await prisma.company.findFirst({
     where: { name: COMPANY_NAME },
-    select: { id: true, name: true },
+    select: { id: true, name: true, defaultBranchId: true, timezone: true },
   });
 
   if (!company) {
@@ -179,6 +179,42 @@ async function main() {
       `Perusahaan demo "${COMPANY_NAME}" tidak ditemukan. Jalankan seed utama terlebih dahulu.`,
     );
   }
+
+  let defaultBranchId = company.defaultBranchId;
+  if (!defaultBranchId) {
+    const branch = await prisma.branch.create({
+      data: {
+        companyId: company.id,
+        code: "PUSAT",
+        name: "Kantor Pusat",
+        status: "ACTIVE",
+        timezone: company.timezone,
+      },
+      select: { id: true },
+    });
+    await prisma.company.update({
+      where: { id: company.id },
+      data: { defaultBranchId: branch.id },
+    });
+    defaultBranchId = branch.id;
+  }
+
+  const warehouse =
+    (await prisma.warehouse.findFirst({
+      where: { companyId: company.id, isDefault: true, isActive: true },
+      select: { id: true },
+    })) ??
+    (await prisma.warehouse.create({
+      data: {
+        companyId: company.id,
+        code: "DEFAULT",
+        name: "Gudang Utama",
+        isActive: true,
+        isDefault: true,
+        branchId: defaultBranchId,
+      },
+      select: { id: true },
+    }));
 
   const plans = buildPlans();
   const skus = PRODUCTS.map((product) => product.sku);
@@ -298,6 +334,15 @@ async function main() {
         runtimeProducts.set(created.sku, created);
         stock.set(created.id, initialStock);
 
+        await tx.productStock.create({
+          data: {
+            companyId: company.id,
+            productId: created.id,
+            warehouseId: warehouse.id,
+            quantity: initialStock,
+          },
+        });
+
         await tx.stockMovement.create({
           data: {
             companyId: company.id,
@@ -309,6 +354,7 @@ async function main() {
             reason: "Stok awal data demonstrasi tambahan",
             referenceType: "SEED_SUPPLEMENTAL",
             referenceId: created.id,
+            warehouseId: warehouse.id,
             createdById: inventoryUser.id,
             createdAt: initialMovementAt,
           },
@@ -346,6 +392,7 @@ async function main() {
             totalAmount,
             soldAt: plan.soldAt,
             createdAt: plan.soldAt,
+            warehouseId: warehouse.id,
             ...(plan.voided
               ? {
                   voidedAt: plan.voidedAt,
@@ -362,6 +409,8 @@ async function main() {
                 skuSnapshot: line.product.sku,
                 unitSnapshot: line.product.unit,
                 quantity: line.quantity,
+                baseQuantity: line.quantity,
+                conversionFactorSnapshot: new Prisma.Decimal(1),
                 sellingPriceSnapshot: line.product.sellingPrice,
                 purchaseCostSnapshot: line.product.purchasePrice,
                 subtotal: line.subtotal,
@@ -401,6 +450,7 @@ async function main() {
               reason: `Penjualan ${sale.transactionNumber}`,
               referenceType: "SALE",
               referenceId: sale.id,
+              warehouseId: warehouse.id,
               createdById: saleCashier.id,
               createdAt: plan.soldAt,
             },
@@ -427,6 +477,7 @@ async function main() {
                 reason: `Pembatalan ${sale.transactionNumber}`,
                 referenceType: "SALE_VOID",
                 referenceId: sale.id,
+                warehouseId: warehouse.id,
                 createdById: manager.id,
                 createdAt: voidedAt,
               },
@@ -455,6 +506,7 @@ async function main() {
             reason: "Barang rusak saat penyimpanan",
             referenceType: "SEED_SUPPLEMENTAL",
             referenceId: stockOutProduct.id,
+            warehouseId: warehouse.id,
             createdById: inventoryUser.id,
             createdAt: atJakartaTime("2026-11-20", 17, 0),
           },
@@ -479,6 +531,7 @@ async function main() {
             reason: "Stok opname: selisih hitung persediaan",
             referenceType: "SEED_SUPPLEMENTAL",
             referenceId: adjustmentProduct.id,
+            warehouseId: warehouse.id,
             createdById: inventoryUser.id,
             createdAt: atJakartaTime("2026-11-21", 18, 0),
           },
@@ -486,12 +539,19 @@ async function main() {
       }
 
       for (const product of runtimeProducts.values()) {
+        const finalStock =
+          stock.get(product.id) ?? new Prisma.Decimal(0);
         await tx.product.update({
           where: { id: product.id },
-          data: {
-            stockQuantity:
-              stock.get(product.id) ?? new Prisma.Decimal(0),
+          data: { stockQuantity: finalStock },
+        });
+        await tx.productStock.updateMany({
+          where: {
+            companyId: company.id,
+            productId: product.id,
+            warehouseId: warehouse.id,
           },
+          data: { quantity: finalStock },
         });
       }
 
