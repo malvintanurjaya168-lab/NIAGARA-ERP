@@ -1,0 +1,37 @@
+# NIAGARA ERP — isolated LOCAL development database.
+#
+# This stack is intentionally separate from the hosted Supabase database
+# configured in `.env` (PRODUCTION/SHARED — never point this at it).
+#
+# Usage:
+#   docker compose -f docker-compose.dev.yml up -d        # start DB
+#   docker compose -f docker-compose.dev.yml down         # stop DB (data kept)
+#   docker compose -f docker-compose.dev.yml down -v      # stop + DELETE local data
+#
+# Connection (local only):
+#   DATABASE_URL / DIRECT_URL =
+#     postgresql://niagara:niagara_dev@127.0.0.1:55432/niagara_dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: niagara-dev-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: niagara
+      POSTGRES_PASSWORD: niagara_dev
+      POSTGRES_DB: niagara_dev
+    ports:
+      # Localhost-only binding — never expose on LAN.
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - niagara-dev-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U niagara -d niagara_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  niagara-dev-pgdata:
+    name: niagara-dev-pgdata

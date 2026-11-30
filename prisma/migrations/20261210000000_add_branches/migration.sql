@@ -63,19 +63,19 @@ CREATE INDEX IF NOT EXISTS "warehouses_company_id_branch_id_idx"
 DO $$
 DECLARE
   comp RECORD;
-  branch_id UUID;
+  v_branch_id UUID;
 BEGIN
   FOR comp IN SELECT id, timezone FROM companies LOOP
     -- Reuse an existing PUSAT branch only when its metadata matches the
     -- intended default; conflicting metadata fails loudly instead of being
     -- silently overwritten.
-    SELECT b.id INTO branch_id
+    SELECT b.id INTO v_branch_id
       FROM branches b
      WHERE b.company_id = comp.id AND b.code = 'PUSAT';
-    IF branch_id IS NOT NULL THEN
+    IF v_branch_id IS NOT NULL THEN
       IF NOT EXISTS (
         SELECT 1 FROM branches b
-         WHERE b.id = branch_id
+         WHERE b.id = v_branch_id
            AND b.name = 'Kantor Pusat'
            AND b.status = 'ACTIVE'
       ) THEN
@@ -84,20 +84,20 @@ BEGIN
     ELSE
       INSERT INTO branches (company_id, code, name, status, timezone)
       VALUES (comp.id, 'PUSAT', 'Kantor Pusat', 'ACTIVE', comp.timezone)
-      RETURNING id INTO branch_id;
+      RETURNING id INTO v_branch_id;
     END IF;
 
-    UPDATE companies SET default_branch_id = branch_id WHERE id = comp.id;
-    UPDATE users SET default_branch_id = branch_id
+    UPDATE companies SET default_branch_id = v_branch_id WHERE id = comp.id;
+    UPDATE users SET default_branch_id = v_branch_id
      WHERE company_id = comp.id AND default_branch_id IS NULL;
     INSERT INTO user_branch_accesses (company_id, user_id, branch_id)
-    SELECT u.company_id, u.id, branch_id
+    SELECT u.company_id, u.id, v_branch_id
       FROM users u
      WHERE u.company_id = comp.id
        AND u.role::text <> 'OWNER'
-       AND u.default_branch_id = branch_id
+       AND u.default_branch_id = v_branch_id
     ON CONFLICT DO NOTHING;
-    UPDATE warehouses SET branch_id = branch_id
+    UPDATE warehouses SET branch_id = v_branch_id
      WHERE company_id = comp.id AND branch_id IS NULL;
   END LOOP;
 

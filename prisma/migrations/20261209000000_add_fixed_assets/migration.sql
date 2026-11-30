@@ -26,10 +26,6 @@ BEGIN
   END IF;
 END $$;
 
--- Composite unique target for the tenant-safe fixed-asset FK.
-CREATE UNIQUE INDEX IF NOT EXISTS "fixed_assets_company_id_id_key"
-  ON "fixed_assets" ("company_id", "id");
-
 -- CreateTable: fixed asset register.
 CREATE TABLE IF NOT EXISTS "fixed_assets" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -81,6 +77,10 @@ BEGIN
       ON DELETE RESTRICT ON UPDATE CASCADE;
   END IF;
 END $$;
+
+-- Composite unique target for the tenant-safe fixed-asset FK.
+CREATE UNIQUE INDEX IF NOT EXISTS "fixed_assets_company_id_id_key"
+  ON "fixed_assets" ("company_id", "id");
 
 CREATE UNIQUE INDEX IF NOT EXISTS "fixed_assets_company_id_code_key"
   ON "fixed_assets" ("company_id", "code");
